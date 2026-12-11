@@ -1,4 +1,9 @@
-# sushi-cpp
+<div align="center">
+<img width="476" height="225" alt="Untitled2" src="https://github.com/user-attachments/assets/ac279e34-7433-445c-b7be-6b8fa5ea4f22" />
+
+  # sushi-cpp
+
+</div>
 
 Universal **ATI Sushi 2.0** engine player in **pure C++17 + SDL2 + OpenGL 2.1
 (GLSL `#version 120`) + GLM**. Native Linux. No web abstractions, no Rust
