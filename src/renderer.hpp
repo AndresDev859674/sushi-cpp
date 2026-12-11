@@ -1,0 +1,200 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "anim.hpp"
+#include "archive.hpp"
+#include "camera.hpp"
+#include "gl.hpp"
+#include "mesh.hpp"
+#include "object.hpp"
+#include "scene.hpp"
+#include "settings.hpp"
+#include "texture.hpp"
+
+namespace sushi {
+
+// One indexed triangle list inside a mesh, with per-draw palette + textures scanned
+// from Sushi command lists.
+struct SubDraw {
+    uint32_t start = 0;
+    uint32_t count = 0;
+    int slots[100];        // palette slot -> animation bone
+    int baseTexIndex = -1; // mesh texture bound to our base shader slot; -1 none
+    int lightTexIndex = -1;// mesh texture bound to lightmap shader slot; -1 none
+    int bumpTexIndex = -1; // mesh texture bound to bump/normal shader slot; -1 none
+    std::vector<Edited> params;   // per-draw `Edited` shader-parameter selections (op3)
+    int vbSlot = 0;        // which per-stream-array set (op4 a)
+    int ibSlot = 0;        // which index buffer
+    int vbGlobal = 0;      // which vertex buffer for stream 0
+    bool any = false;
+};
+
+std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx = 0);
+
+// Convert one Sushi mesh vertex buffer (frame 0) to canonical GPU vertices.
+bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::CanonicalVertex>& verts);
+
+// Convert scene chunk stream+vertex buffer to canonical GPU vertices + chosen indices.
+bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
+                                 std::vector<gl::CanonicalVertex>& verts, std::vector<uint32_t>& indicesOut);
+
+struct DrawCall {
+    gl::Mesh* mesh = nullptr;
+    uint32_t start = 0;
+    uint32_t count = 0;
+    glm::mat4 model{1.0f};
+    std::vector<glm::mat4> palette;
+    bool skinned = false;
+    GLuint baseTexture = 0;
+    GLuint lightmapTexture = 0;
+    GLuint bumpTexture = 0;
+    bool transparent = false;
+    bool fullBright = false;   // original shaders marked no-lighting (e.g. oBaseFullBright)
+    glm::vec3 baseColor{1.0f};
+    glm::vec3 specularColor{1.0f};
+    glm::vec3 emissive{0.0f};
+    float shininess = 32.0f;
+    float bumpScale = 1.0f;
+    float opacity = 1.0f;
+    bool castsShadow = true;
+};
+
+class SushiEngine {
+public:
+    SushiEngine();
+    ~SushiEngine();
+
+    bool init(int maxBones = 80);
+    void shutdown();
+
+    bool loadScene(Archive& arc, const std::string& name, std::string& err);
+    bool loadObjects(Archive& arc, const std::string& set, std::string& err);
+
+    // Render one frame. `extraCalls` appended (used by cube test mode).
+    void render(const Camera& camera, float time, int width, int height,
+                const std::vector<DrawCall>& extraCalls = {});
+
+    // 2D logo overlay (bottom-right; `Logo2.tga` / chip logo style), alpha-blended.
+    void renderLogoOverlay(GLuint texture, float logoAspect, int width, int height, float widthFrac = 0.27f);
+
+    // Standalone floating cube convenience (cube test helper uses render() with extra calls).
+    void renderCube(const Camera& camera, float time, int width, int height, const glm::mat4& model, GLuint texture);
+
+    // Fill `calls` for scene + objects + extras; exposed for tests.
+    std::vector<DrawCall> collectCalls(float time, const glm::vec3& camPos, const std::vector<DrawCall>& extra = {}) const;
+
+    bool shadows = true;
+    bool postProcess = true;
+    int maxBones = 80;
+
+    size_t sceneDraws() const { return scene_.draws.size(); }
+    size_t sceneItems() const { return sceneItems_.size(); }
+    size_t sceneLights() const { return scene_.lights.size(); }
+    size_t objectCount() const { return instances_.size(); }
+    size_t meshCount() const;
+    size_t paletteSize() const { return size_t(maxBones); }
+    bool sceneLoaded() const { return sceneLoaded_; }
+
+    Lens lens;
+    float ambientScale = 1.0f;
+    float sceneRadius = 1000.0f;
+    glm::vec3 sceneCenter{0.0f};
+
+    // lighting (scene lights when present, else this fallback)
+    glm::vec3 lightDir{ -0.4f, -0.8f, -0.4f };   // direction light shines
+    glm::vec3 lightColor{1.0f};
+    glm::vec3 ambient{0.35f};
+
+    GLuint checkerTexture() const { return checkerTexture_; }
+    GLuint blankTexture() const { return blankTexture_; }
+
+private:
+    SceneFile sceneFile_;
+    Scene& scene_ = sceneFile_.scene;
+    bool sceneLoaded_ = false;
+    std::string sceneName_;
+
+    // active light state for current frame
+    bool lightPositional_ = false;
+    bool lightSpot_ = false;
+    glm::vec3 lightPos_{0.0f};
+    float lightCone_ = 90.0f;    // full cone in degrees
+    float lightInner_ = 45.0f;   // inner cone in degrees
+    float lightRange_ = 1e6f;
+
+    struct SceneItem { size_t draw; size_t vb; uint32_t start; uint32_t count; };
+    std::vector<SceneItem> sceneItems_;
+
+    std::unordered_map<uint64_t, std::unique_ptr<gl::Mesh>> sceneMeshCache_;
+    std::vector<int> sceneBaseSlot_;
+    std::vector<GLuint> sceneBaseTex_;
+
+    struct Model {
+        std::string name;
+        std::vector<Mesh> meshes;
+        std::vector<std::vector<SubDraw>> subdraws;   // per mesh
+        std::vector<GLuint> textures;                 // per mesh-texture
+        glm::vec3 center{0.0f};
+    };
+    struct Instance {
+        std::string name;
+        size_t model = 0;
+        Clip clip;
+        float start = 0.0f, end = 1e30f;
+        bool normal = true, reflect = true;
+    };
+    std::vector<std::unique_ptr<Model>> models_;
+    std::vector<Instance> instances_;
+    std::unordered_map<uint64_t, std::unique_ptr<gl::Mesh>> objMeshCache_;   // per (model,mesh,vb,ib)
+
+    std::vector<std::unique_ptr<gl::Texture>> ownedTextures_;
+    std::unordered_map<std::string, GLuint> byName_;
+    std::unordered_set<GLuint> cubeTextureIds_;
+    GLuint blankTexture_ = 0;
+    GLuint checkerTexture_ = 0;
+
+    gl::Program sceneProgram_;
+    gl::Program shadowProgram_;
+    gl::Program presentProgram_;
+    gl::Program copyProgram_;
+    gl::Program overlayProgram_;
+
+    std::unique_ptr<gl::Fbo> sceneFbo_;
+    std::unique_ptr<gl::Fbo> shadowFbo_;
+    std::unique_ptr<gl::Fbo> postFbo_;
+    int fboW_ = 0, fboH_ = 0;
+    int shadowSize_ = 2048;
+
+    GLuint quadVbo_ = 0;
+
+    gl::Mesh* sceneMesh(size_t geom, size_t vb);
+    gl::Mesh* objMesh(size_t modelIdx, size_t meshIdx, size_t vbGlobal, size_t ibSlot, uint32_t& startOut, uint32_t& countOut);
+    // build/find per-subdraw mesh
+    gl::Mesh* objSubdrawMesh(size_t modelIdx, size_t meshIdx, const SubDraw& sub, uint32_t& startOut, uint32_t& countOut);
+
+    void renderCalls(const std::vector<DrawCall>& calls, bool shadowPass, const glm::mat4& viewProj,
+                     const glm::mat4& shadowMatrix, const glm::vec3& camPos, const glm::vec3& lightDir,
+                     const glm::vec3& lightColor, const glm::vec3& ambient, GLuint shadowTex, bool shadowsEnabled,
+                     bool transparentPass);
+    void renderFullscreen(GLuint texture, gl::Program& prog, const std::string& samplerName);
+    void renderShadowPass(const std::vector<DrawCall>& shadowCalls, const glm::mat4& lightViewProj);
+    void ensureFbo(int w, int h);
+    void ensureQuad();
+
+    GLuint uploadSushiTexture(const SushiTexture& t);
+    GLuint findNamedTexture(const std::string& name);
+    void registerTexture(const SushiTexture& t, GLuint id);
+
+    bool pickShadowLight(float time, glm::vec3& pos, glm::vec3& dir, float& range) const;
+    void sceneLighting(float time, glm::vec3& lightDirOut, glm::vec3& lightColorOut, glm::vec3& ambientOut);
+};
+
+}  // namespace sushi
