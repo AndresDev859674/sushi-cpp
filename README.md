@@ -5,6 +5,9 @@
 
 </div>
 
+> [!NOTE]
+> This project is still a work in progress, although significant progress is being made.
+
 Universal **ATI Sushi 2.0** engine player in **pure C++17 + SDL2 + OpenGL 2.1
 (GLSL `#version 120`) + GLM**. Native Linux. No web abstractions, no Rust
 dependency, no wgpu/WebGPU, no Vulkan. Runs on legacy pre-2010 OpenGL 2.1 GPUs
