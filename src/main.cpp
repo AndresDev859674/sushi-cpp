@@ -234,6 +234,8 @@ struct Options {
     float start = 0.0f;
     int width = 1024;
     int height = 768;
+    bool debug = false;
+    bool dynamic = false;
     bool help = false;
 };
 
@@ -256,6 +258,8 @@ Options parseOptions(int argc, char** argv) {
         else if (a == "--screenshot") o.screenshot = next("--screenshot");
         else if (a == "--width") o.width = std::atoi(next("--width").c_str());
         else if (a == "--height") o.height = std::atoi(next("--height").c_str());
+        else if (a == "--debug") o.debug = true;
+        else if (a == "--dynamic") o.dynamic = true;
         else if (a == "--help" || a == "-h") o.help = true;
         else if (a == "--mute-sound") o.mute = true;
         else if (a.rfind("--", 0) == 0) { /* ignore unknown */ }
@@ -269,7 +273,7 @@ Options parseOptions(int argc, char** argv) {
 
 void printHelp() {
     std::printf(
-        "sushi-cpp - universal ATI Sushi 2.0 player (C++17 + SDL2 + OpenGL 2.1 / GLSL 120)\n"
+        "sushi-cpp - universal ATI Sushi 0.2.0 player (C++17 + SDL2 + OpenGL 2.1 / GLSL 120)\n"
         "\n"
         "usage: sushi-cpp [demo] [options]\n"
         "\n"
@@ -285,7 +289,9 @@ void printHelp() {
         "--width N / --height N\n"
         "\n"
         "keys:   Space pause   Left/Right seek   Home restart   1..9 chapters   F fly\n"
-        "        C cube toggle   M mute   L logo   Esc quit   (fly: WASD QE Space/Ctrl Shift mouse)\n");
+        "        C cube toggle   M mute   L logo   Esc quit   (fly: WASD QE Space/Ctrl Shift mouse)\n"
+        "        --debug enables: W wireframe   G transform/draw snapshot\n"
+        "        --dynamic       experimental: load .ssh shader sources from archive for material state hints\n");
 }
 
 }  // namespace
@@ -340,6 +346,7 @@ int main(int argc, char** argv) {
     // ---- engine
     sushi::SushiEngine engine;
     engine.shadows = opt.shadows;
+    engine.dynamicShaders = opt.dynamic;
     engine.postProcess = opt.post;
     if (!engine.init(80)) { std::fprintf(stderr, "renderer init failed\n"); return 1; }
 
@@ -600,6 +607,11 @@ int main(int argc, char** argv) {
                     if (cubeToggle && !cubeReady) { cube.init(); cubeReady = true; }
                 } else if (k == SDLK_m) { audio.setMuted(!audio.muted()); }
                 else if (k == SDLK_l) { logosOn = !logosOn; }
+                else if (k == SDLK_w) {
+                    if (opt.debug) { engine.wireframe = !engine.wireframe; std::fprintf(stderr, "wireframe: %s\n", engine.wireframe ? "on" : "off"); }
+                } else if (k == SDLK_g) {
+                    if (opt.debug) { engine.debugDumpFrames = 1; engine.debugTransforms = true; std::fprintf(stderr, "debug transforms: snapshot requested (next rendered frame)\n"); }
+                }
                 else if (k >= SDLK_1 && k <= SDLK_9) {
                     size_t n = size_t(k - SDLK_1);
                     if (n < chapters.size()) show.go(n);

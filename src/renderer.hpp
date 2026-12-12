@@ -142,6 +142,15 @@ public:
     Lens lens;
     float ambientScale = 1.0f;
     float renderTime_ = 0.0f;
+    bool wireframe = false;
+    bool debugTransforms = false;
+    int debugDumpFrames = 0;   // when >0, emit a detailed per-draw snapshot and decrement
+    bool dynamicShaders = false; // --dynamic: experimental runtime .ssh shader hints
+
+    struct ShaderHints { bool loaded=false; bool trans=false; bool additive=false; bool alphaBlend=false; bool noZWrite=false; };
+    std::unordered_map<std::string, ShaderHints> shaderHints_;
+    ShaderHints dynamicShaderHints(Archive& arc, const std::string& shaderName);
+    Archive* dynamicArc_ = nullptr;
     float sceneRadius = 1000.0f;
     glm::vec3 sceneCenter{0.0f};
 

@@ -346,7 +346,7 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
     int bumpSlot = findBumpSlot(m.header);
     int cubeSlot = findCubeSlot(m.header);
     int slots[100];
-    for (int k = 0; k < 100; ++k) slots[k] = 0;
+    for (int k = 0; k < 100; ++k) slots[k] = k;   // identity default; op1 overrides
     std::vector<Edited> selectedParams;
     int texBound[64];
     for (int k = 0; k < 64; ++k) texBound[k] = -1;
@@ -907,6 +907,7 @@ gl::Mesh* SushiEngine::sceneMesh(size_t geom, size_t vb) {
 }
 
 bool SushiEngine::loadScene(Archive& arc, const std::string& name, std::string& err) {
+    dynamicArc_ = &arc;
     std::string path = "Scenes/" + name + ".ati";
     std::vector<uint8_t> data;
     if (!arc.read(path, data)) { err = "no scene " + name; return false; }
@@ -1021,6 +1022,7 @@ void SushiEngine::rebuildSceneResources() {
 // ---------------- objects ----------------
 
 bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string& err) {
+    dynamicArc_ = &arc;
     std::string iniPath = "Objects/" + set + ".ini";
     std::vector<uint8_t> iniData;
     if (!arc.read(iniPath, iniData)) { err = "no Objects/" + set + ".ini"; return false; }
@@ -1323,6 +1325,34 @@ bool SushiEngine::pickShadowLight(float time, glm::vec3& pos, glm::vec3& dir, fl
     return true;
 }
 
+SushiEngine::ShaderHints SushiEngine::dynamicShaderHints(Archive& arc, const std::string& shaderName) {
+    ShaderHints h;
+    if (!dynamicShaders || shaderName.empty()) return h;
+    std::string key = lower(shaderName);
+    auto it = shaderHints_.find(key);
+    if (it != shaderHints_.end()) return it->second;
+    std::vector<uint8_t> data;
+    std::string path = shaderName;
+    if (!arc.read("Shaders/" + path, data)) {
+        // try as-is or basename variants
+        std::string base = path;
+        size_t s = base.find_last_of("/\\\\"); if (s != std::string::npos) base = base.substr(s+1);
+        if (!arc.read("Shaders/" + base, data)) {
+            shaderHints_[key] = h; return h;
+        }
+    }
+    h.loaded = true;
+    std::string text(data.begin(), data.end());
+    std::string lt = lower(text);
+    if (lt.find("trans true") != std::string::npos) h.trans = true;
+    if (lt.find("blend true") != std::string::npos) h.alphaBlend = true;
+    if (lt.find("dst(one)") != std::string::npos || lt.find("dest(one)") != std::string::npos) h.additive = true;
+    if (lt.find("write(false)") != std::string::npos && lt.find("z ") != std::string::npos) h.noZWrite = true;
+    shaderHints_[key] = h;
+    std::fprintf(stderr, "[dynamic] shader %s: trans=%d blend=%d additive=%d noZWrite=%d\n", shaderName.c_str(), h.trans, h.alphaBlend, h.additive, h.noZWrite);
+    return h;
+}
+
 // ---------------- shadow render ----------------
 
 void SushiEngine::renderShadowPass(const std::vector<DrawCall>& shadowCalls, const glm::mat4& lightViewProj) {
@@ -1338,6 +1368,7 @@ void SushiEngine::renderShadowPass(const std::vector<DrawCall>& shadowCalls, con
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     renderCalls(shadowCalls, true, lightViewProj, glm::mat4(1.0f), glm::vec3(0.0f), glm::vec3(0.0f, -1.0f, 0.0f),
                 glm::vec3(1.0f), glm::vec3(0.0f), 0, false, false);
     // renderCalls filters transparent; shadow calls pre-filtered
@@ -1666,6 +1697,46 @@ void SushiEngine::renderParticles(float time, const glm::mat4& view, const glm::
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 }
+static bool debugLocalBounds(const Mesh& m, size_t vbGlobal, size_t frame, glm::vec3& outMin, glm::vec3& outMax, size_t& outVerts) {
+    std::vector<gl::CanonicalVertex> verts;
+    if (!meshStreamToCanonicalFrame(m, vbGlobal, int(frame), verts)) return false;
+    if (verts.empty()) return false;
+    outMin = glm::vec3(1e30f); outMax = glm::vec3(-1e30f); outVerts = verts.size();
+    for (const auto& v : verts) {
+        glm::vec3 p(v.pos[0], v.pos[1], v.pos[2]);
+        outMin = glm::min(outMin, p); outMax = glm::max(outMax, p);
+    }
+    return true;
+}
+
+static glm::vec3 debugXformExtent(const glm::mat4& m, const glm::vec3& bmin, const glm::vec3& bmax) {
+    glm::vec3 omin(1e30f), omax(-1e30f);
+    for (int i = 0; i < 8; ++i) {
+        glm::vec3 p((i & 1) ? bmax.x : bmin.x, (i & 2) ? bmax.y : bmin.y, (i & 4) ? bmax.z : bmin.z);
+        glm::vec4 w = m * glm::vec4(p, 1.0f);
+        glm::vec3 q(w.x, w.y, w.z);
+        omin = glm::min(omin, q); omax = glm::max(omax, q);
+    }
+    return omax - omin;
+}
+
+static float debugMatMaxAbs(const glm::mat4& m) {
+    float mx = 0.0f;
+    for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) mx = std::max(mx, std::fabs(m[c][r]));
+    return mx;
+}
+
+static bool debugMatBad(const glm::mat4& m) {
+    for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) { float v = m[c][r]; if (!std::isfinite(v) || std::fabs(v) > 1e6f) return true; }
+    return false;
+}
+
+static bool debugMatCollapsed(const glm::mat4& m) {
+    float s = 0.0f;
+    for (int c = 0; c < 3; ++c) for (int r = 0; r < 3; ++r) s = std::max(s, std::fabs(m[c][r]));
+    return s < 1e-7f;
+}
+
 // ---------------- full render ----------------
 
 void SushiEngine::render(const Camera& camera, float time, int width, int height, const std::vector<DrawCall>& extraCalls) {
@@ -1709,6 +1780,13 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     call.shaderMode = shaderModeForName(shaderName);
                     call.bumpXyScale = shaderUsesBumpXyScale(shaderName);
                     call.fullBright = call.shaderMode == ShaderMode::FullBright || call.shaderMode == ShaderMode::GasSignFullBright;
+                    if (dynamicShaders && dynamicArc_) {
+                        ShaderHints h = dynamicShaderHints(*dynamicArc_, shaderName);
+                        if (h.loaded) {
+                            if (h.trans) call.transparent = true;
+                            if (h.additive) { call.additiveBlend = true; call.transparent = true; }
+                        }
+                    }
                 }
             }
             call.baseColor = paramVec(d.params, "cBaseColor", paramVec(d.params, "cDiffuseColor", glm::vec3(1.0f), time), time);
@@ -1720,6 +1798,9 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
             if (call.shaderMode == ShaderMode::SolidColor) {
                 call.baseColor = paramVec(d.params, "vColor", glm::vec3(0.8f), time);
                 call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
+            } else if (call.shaderMode == ShaderMode::EnvGlass || call.shaderMode == ShaderMode::LightCone || call.shaderMode == ShaderMode::LightConeAngled) {
+                call.transparent = true;
+                call.additiveBlend = (call.shaderMode == ShaderMode::LightCone || call.shaderMode == ShaderMode::LightConeAngled);
             } else if (call.fullBright) {
                 call.baseColor = glm::vec3(1.0f); call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f);
                 call.opacity = paramFloat(d.params, "fGlowAmount", call.shaderMode == ShaderMode::GasSignFullBright ? 1.0f : 0.0f, time);
@@ -1744,6 +1825,48 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     }
 
     // objects
+    struct DbgRow { float maxExtent=0.0f; bool suspect=false; std::string text; };
+    std::vector<DbgRow> dbgRows;
+    if (std::getenv("SUSHI_DEBUG_DUMP")) { debugTransforms = true; if (debugDumpFrames <= 0) debugDumpFrames = 1; }
+    bool dbgDump = debugTransforms && debugDumpFrames > 0;
+    if (debugTransforms) {
+        static int dbgFrame = 0;
+        if (dbgDump || (dbgFrame++ % 120) == 0)
+            std::fprintf(stderr, "[debug] t=%.3f instances=%zu sceneItems=%zu sceneDraws=%zu calls(before objects)=%zu dump=%d\n",
+                         time, instances_.size(), sceneItems_.size(), scene_.draws.size(), calls.size(), dbgDump ? 1 : 0);
+    }
+    if (dbgDump) {
+        for (size_t si = 0; si < sceneItems_.size(); ++si) {
+            const SceneItem& it = sceneItems_[si];
+            if (it.draw >= scene_.draws.size()) continue;
+            const Draw& d = scene_.draws[it.draw];
+            size_t gi = d.geometry();
+            std::string shader;
+            if (gi < scene_.geometry.size()) {
+                size_t shi = scene_.geometry[gi].shader();
+                if (shi < sceneFile_.shaders.size()) shader = sceneFile_.shaders[shi].raw.empty() ? "" : Reader::cstr(sceneFile_.shaders[shi].raw.data(), sceneFile_.shaders[shi].raw.size());
+            }
+            DbgRow row;
+            row.text = "[dbg scene] item=" + std::to_string(si) + " draw=" + std::to_string(it.draw) + " geom=" + std::to_string(gi)
+                + " start=" + std::to_string(it.start) + " count=" + std::to_string(it.count)
+                + " shader=" + shader;
+            // try bounds
+            if (gi < scene_.geometry.size()) {
+                const Chunk& chunk = scene_.geometry[gi].chunk;
+                size_t streamIdx = 0; size_t vbInStream = it.vb < chunk.streams.size() ? it.vb : 0; size_t ibSlot = 0;
+                std::vector<gl::CanonicalVertex> verts; std::vector<uint32_t> idx;
+                if (sceneChunkStreamToCanonical(chunk, streamIdx, vbInStream, ibSlot, verts, idx)) {
+                    glm::vec3 bmin(1e30f), bmax(-1e30f);
+                    for (auto& v: verts) { glm::vec3 p(v.pos[0],v.pos[1],v.pos[2]); bmin=glm::min(bmin,p); bmax=glm::max(bmax,p);} 
+                    glm::vec3 ext=bmax-bmin; row.maxExtent = std::max(ext.x,std::max(ext.y,ext.z));
+                    char buf[256]; std::snprintf(buf,sizeof(buf)," verts=%zu ib=%zu bboxMin=(%.2f %.2f %.2f) bboxMax=(%.2f %.2f %.2f) extent=(%.2f %.2f %.2f)", verts.size(), idx.size(), bmin.x,bmin.y,bmin.z,bmax.x,bmax.y,bmax.z,ext.x,ext.y,ext.z);
+                    row.text += buf;
+                    if (row.maxExtent > 100000.0f || !std::isfinite(row.maxExtent)) row.suspect = true;
+                }
+            }
+            dbgRows.push_back(std::move(row));
+        }
+    }
     for (size_t instIdx = 0; instIdx < instances_.size(); ++instIdx) {
         const Instance& inst = instances_[instIdx];
         if (!inst.normal) continue;
@@ -1804,7 +1927,10 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 for (int slot = 0; slot < maxBones; ++slot) {
                     int bi = sub.slots[slot];
                     if (bi < 0) bi = 0;
-                    if (nb > 0) palette[size_t(slot)] = skinning[size_t(bi % int(nb))];
+                    if (nb > 0) {
+                        size_t bone = (size_t(bi) < nb) ? size_t(bi) : 0u; // avoid modulo remap to unrelated bone
+                        palette[size_t(slot)] = skinning[bone];
+                    }
                 }
 
                 // base texture
@@ -1827,7 +1953,10 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 if (!skinned) {
                     int bi = sub.slots[0];
                     if (bi < 0) bi = 0;
-                    call.model = (nb > 0) ? skinning[size_t(bi % int(nb))] : identity;
+                    if (nb > 0) {
+                        size_t bone = (size_t(bi) < nb) ? size_t(bi) : 0u;
+                        call.model = skinning[bone];
+                    }
                 }
                 call.palette = std::move(palette);
                 call.skinned = skinned;
@@ -1837,6 +1966,13 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.shaderMode = shaderMode;
                 bool fullBright = shaderMode == ShaderMode::FullBright || shaderMode == ShaderMode::GasSignFullBright;
                 call.fullBright = fullBright;
+                if (dynamicShaders && dynamicArc_) {
+                    ShaderHints h = dynamicShaderHints(*dynamicArc_, mesh.shader);
+                    if (h.loaded) {
+                        if (h.trans) call.transparent = true;
+                        if (h.additive) { call.additiveBlend = true; call.transparent = true; }
+                    }
+                }
                 call.baseColor = glm::vec3(1.0f);
                 call.specularColor = glm::vec3(1.0f);
                 // per-draw `Edited` + mesh shader params
@@ -1916,9 +2052,91 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 }
                 call.start = startOut;
                 call.count = countOut;
+                // Skip degenerate/collapsed transforms (hidden-by-scale matrices) to avoid spike/zero-extent artifacts.
+                if (!call.skinned) {
+                    if (debugMatCollapsed(call.model)) continue;
+                } else if (!skinning.empty()) {
+                    bool anyLive = false;
+                    for (int slot = 0; slot < 8; ++slot) {
+                        int bi = sub.slots[slot]; if (bi < 0) bi = 0;
+                        size_t bone = (size_t(bi) < skinning.size()) ? size_t(bi) : 0u;
+                        if (!debugMatCollapsed(skinning[bone])) { anyLive = true; break; }
+                    }
+                    if (!anyLive) continue;
+                }
+                if (dbgDump) {
+                    DbgRow row;
+                    row.text = "[dbg obj] inst=" + std::to_string(instIdx) + " name=" + inst.name
+                        + " model=" + std::to_string(inst.model) + " mesh=" + std::to_string(mi)
+                        + " shader=" + mesh.shader
+                        + " skinned=" + (call.skinned ? "1" : "0")
+                        + " start=" + std::to_string(startOut) + " count=" + std::to_string(countOut)
+                        + " vb=" + std::to_string(sub.vbGlobal) + " ib=" + std::to_string(sub.ibSlot) + " vbSlot=" + std::to_string(sub.vbSlot);
+                    char slotBuf[256]; std::snprintf(slotBuf,sizeof(slotBuf)," slots0-7=[%d,%d,%d,%d,%d,%d,%d,%d]", sub.slots[0],sub.slots[1],sub.slots[2],sub.slots[3],sub.slots[4],sub.slots[5],sub.slots[6],sub.slots[7]);
+                    row.text += slotBuf;
+                    glm::vec3 bmin(0), bmax(0); size_t vcount=0;
+                    size_t frame = shapeFrame;
+                    if (frame >= (mesh.frames.empty()?0:mesh.frames.size())) frame = 0;
+                    if (debugLocalBounds(mesh, size_t(std::max(0, sub.vbGlobal)), frame, bmin, bmax, vcount)) {
+                        glm::vec3 ext = bmax - bmin;
+                        float localMax = std::max(ext.x,std::max(ext.y,ext.z));
+                        glm::vec3 worldExt = ext;
+                        if (call.skinned) {
+                            // conservative: union bbox transformed by first 8 mapped bones
+                            bool any = false;
+                            for (int slot = 0; slot < 8; ++slot) {
+                                int bi = sub.slots[slot]; if (bi < 0) bi = 0;
+                                if (skinning.empty()) continue;
+                                const glm::mat4& bm = skinning[size_t(bi % int(skinning.size()))];
+                                glm::vec3 e2 = debugXformExtent(bm, bmin, bmax);
+                                if (!any) { worldExt = e2; any = true; }
+                                else worldExt = glm::max(worldExt, e2);
+                                if (debugMatBad(bm)) row.suspect = true;
+                            }
+                        } else {
+                            worldExt = debugXformExtent(call.model, bmin, bmax);
+                            if (debugMatBad(call.model)) row.suspect = true;
+                        }
+                        row.maxExtent = std::max(worldExt.x,std::max(worldExt.y,worldExt.z));
+                        char buf[512];
+                        std::snprintf(buf,sizeof(buf)," verts=%zu localMin=(%.2f %.2f %.2f) localMax=(%.2f %.2f %.2f) localExtent=(%.2f %.2f %.2f) worldExtent~=(%.2f %.2f %.2f) maxExtent=%.2f",
+                                      vcount,bmin.x,bmin.y,bmin.z,bmax.x,bmax.y,bmax.z,ext.x,ext.y,ext.z,worldExt.x,worldExt.y,worldExt.z,row.maxExtent);
+                        row.text += buf;
+                        if (row.maxExtent > 100000.0f || !std::isfinite(row.maxExtent) || localMax > 100000.0f) row.suspect = true;
+                    } else {
+                        row.text += " bounds=unavailable";
+                    }
+                    // bone index / palette sanity
+                    if (call.skinned) {
+                        int maxSlotBone = 0;
+                        for (int slot=0; slot<maxBones; ++slot) maxSlotBone = std::max(maxSlotBone, sub.slots[slot]);
+                        char bbuf[128]; std::snprintf(bbuf,sizeof(bbuf)," bones=%zu maxSlotBone=%d", skinning.size(), maxSlotBone);
+                        row.text += bbuf;
+                        if (skinning.empty() || (maxSlotBone >= int(skinning.size()) && !skinning.empty())) row.suspect = true;
+                    } else {
+                        char bbuf[128]; std::snprintf(bbuf,sizeof(bbuf)," modelMaxAbs=%.3f", debugMatMaxAbs(call.model));
+                        row.text += bbuf;
+                    }
+                    dbgRows.push_back(std::move(row));
+                }
                 calls.push_back(call);
             }
         }
+    }
+
+    if (dbgDump) {
+        std::sort(dbgRows.begin(), dbgRows.end(), [](const DbgRow& a, const DbgRow& b) {
+            if (a.suspect != b.suspect) return a.suspect > b.suspect;
+            return a.maxExtent > b.maxExtent;
+        });
+        std::fprintf(stderr, "[debug] ===== DRAW SNAPSHOT (%zu rows) =====\n", dbgRows.size());
+        size_t shown = 0;
+        for (const auto& r : dbgRows) {
+            std::fprintf(stderr, "%s%s\n", r.suspect ? "[SUSPECT] " : "", r.text.c_str());
+            if (++shown >= 200) { std::fprintf(stderr, "[debug] ... truncated (%zu more rows)\n", dbgRows.size() - shown); break; }
+        }
+        std::fprintf(stderr, "[debug] ===== END SNAPSHOT =====\n");
+        if (debugDumpFrames > 0) debugDumpFrames--;
     }
 
     calls.insert(calls.end(), extraCalls.begin(), extraCalls.end());
@@ -2044,6 +2262,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     glFrontFace(GL_CW);   // D3D9 clockwise front faces
     glCullFace(GL_BACK);
     glDisable(GL_SCISSOR_TEST);
+    if (wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 
     // opaque
     renderCalls(calls, false, viewProj, shadowMatrix, camPos, lDir, lColor, lAmbient, shadowFbo_ ? shadowFbo_->colorTexture() : 0,
@@ -2059,6 +2278,8 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
 
     // particles draw after opaque + transparent geometry, into the same target
     renderParticles(time, view, projection);
+
+    if (wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
     if (useFbo) {
         targetColorTex = sceneFbo_->colorTexture();

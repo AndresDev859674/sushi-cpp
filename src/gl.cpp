@@ -340,6 +340,8 @@ void unbindCanonicalAttribs() {
 
 void Mesh::draw(uint32_t start, uint32_t count) const {
     if (!valid() || count == 0) return;
+    if (start >= indexCount_) return;
+    if (start + count > indexCount_) count = uint32_t(indexCount_ - start);
     pfnBindBuffer(GL_ARRAY_BUFFER, vbo_);
     pfnBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
     if (!rawAttribs_.empty()) {
