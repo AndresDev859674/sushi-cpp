@@ -49,6 +49,11 @@ sushi_sources = files(
   'src/show.cpp',
 )
 
+if get_option('loading_screen')
+  sushi_sources += files('src/loading.cpp')
+  add_project_arguments('-DSUSHI_LOADING_SCREEN=1', language: 'cpp')
+endif
+
 sushi_inc = include_directories('src')
 
 # Source directory for asset resolution during in-repo runs.

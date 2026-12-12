@@ -27,6 +27,16 @@ meson setup build --buildtype=release
 ninja -C build
 ```
 
+The original-style loading screen is **off by default**. Enable it with the
+Meson option:
+
+```sh
+meson setup build --buildtype=release -Dloading_screen=true
+# or, on an existing build directory:
+meson configure build -Dloading_screen=true
+ninja -C build
+```
+
 When building inside `gpu-demo-gallery`, run `cd sushi-cpp` first. Meson
 `cpp_std=c++17`, optimization `-O2`, warnings enabled; no CMake, no handwritten
 Makefile. **Build type `release`.** Final artifact: `build/sushi-cpp`.
@@ -218,6 +228,14 @@ color texture (e.g. `tLightMap`) and an `ATI1N`/`L8` mask texture (e.g.
 `tBase`, `tOpacity`) separately, using mask red as alpha and `Ps*` corner
 coordinates, color, size and texture frame. `ATI2N` bump maps are not used as
 base color. Original particle render targets/composites are not reproduced.
+
+**Loading screen (optional, `-Dloading_screen=true`).** `src/loading.*` draws an original-style startup screen
+before the demo begins: near-black background, "ATI DEMO SUITE" / "ATI SUSHI
+ENGINE" titles, demo title, status line ("LOADING...", "WARMING CACHES...",
+"STARTING..."), a progress bar with percentage, and the "DEMO V0.1 ENGINE V2.3"
+/ "(C) 2002 ATI RESEARCH, INC." footer. The strings and roles come from the
+original `SushiDX.exe`; the layout is an approximation, not a recovered pixel
+layout. A small built-in 5x7 font is used so no original font/asset is needed.
 
 **Morph shapes.** Animation-supplied `morphMeshes` render instead of ordinary
 object meshes. `frameKeys`, `frames`, repeat time, `locate`, `tween`, per-vertex

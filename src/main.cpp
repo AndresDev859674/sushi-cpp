@@ -36,6 +36,9 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include "audio.hpp"
+#ifdef SUSHI_LOADING_SCREEN
+#include "loading.hpp"
+#endif
 #include "cube.hpp"
 #include "loader.hpp"
 #include "renderer.hpp"
@@ -428,10 +431,24 @@ int main(int argc, char** argv) {
     std::string dataDir = dataDirOf(atiPath);
     std::fprintf(stderr, "Loading %s\n", atiPath.c_str());
 
+#ifdef SUSHI_LOADING_SCREEN
+    std::string loadingTitle = which;
+    for (char& c : loadingTitle) c = c == '-' ? ' ' : char(std::toupper(uint8_t(c)));
+    sushi::LoadingScreen loading;
+    auto showLoading = [&](const char* status, float progress) {
+        loading.draw(status, progress, loadingTitle, width, height);
+        SDL_GL_SwapWindow(window);
+    };
+#else
+    auto showLoading = [](const char*, float) {};
+#endif
+    showLoading("LOADING...", 0.05f);
+
     sushi::Archive arc;
     try { arc.openFile(atiPath); }
     catch (const std::exception& e) { std::fprintf(stderr, "archive: %s\n", e.what()); return 1; }
     std::fprintf(stderr, "archive: %zu files\n", arc.size());
+    showLoading("LOADING...", 0.30f);
 
     sushi::Settings settings;
     bool haveSettings = false;
@@ -464,6 +481,7 @@ int main(int argc, char** argv) {
             }
         }
         std::fprintf(stderr, "scene %s: %zu draws, %zu items, %zu lights\n", sceneName.c_str(), engine.sceneDraws(), engine.sceneItems(), engine.sceneLights());
+        showLoading("LOADING...", 0.60f);
     }
 
     // objects
@@ -472,6 +490,7 @@ int main(int argc, char** argv) {
         objectSet = settings.chapters[0].parts[0].objects;
     if (!engine.loadObjects(arc, objectSet, err)) std::fprintf(stderr, "objects: %s\n", err.c_str());
     else std::fprintf(stderr, "objects %s: %zu instances, %zu meshes\n", objectSet.c_str(), engine.objectCount(), engine.meshCount());
+    showLoading("WARMING CACHES...", 0.85f);
 
     // scene framing
     glm::vec3 center(0.0f); float radius = 500.0f;
@@ -506,6 +525,7 @@ int main(int argc, char** argv) {
 
     // Everything from the archive is loaded; free the compressed ZIP data.
     arc.release();
+    showLoading("STARTING...", 1.0f);
 
     // show
     std::vector<double> durations; std::vector<std::string> titles;
@@ -657,6 +677,9 @@ int main(int argc, char** argv) {
 
     cube.release();
     logoTex.reset();
+#ifdef SUSHI_LOADING_SCREEN
+    loading.shutdown();
+#endif
     engine.shutdown();
     audio.shutdown();
     SDL_SetRelativeMouseMode(SDL_FALSE);

@@ -1,1 +1,2 @@
 option('tests', type: 'boolean', value: true, description: 'build tests')
+option('loading_screen', type: 'boolean', value: false, description: 'show the original-style loading screen at startup')
