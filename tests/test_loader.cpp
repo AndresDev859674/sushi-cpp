@@ -5,6 +5,7 @@
 
 #include "camera.hpp"
 #include "loader.hpp"
+#include "particles.hpp"
 #include "renderer.hpp"
 
 using namespace sushi;
@@ -143,6 +144,22 @@ void testRealAssets() {
     // scene
     std::vector<uint8_t> sceneData;
     if (arc.read("Scenes/Scene.ati", sceneData)) { SceneFile s = readSceneFile(sceneData); CHECK(s.scene.draws.size() > 0, "scene draws"); }
+    // particle systems: parse and simulate without requiring animations
+    size_t okSpg = 0, particleCount = 0;
+    for (const auto& name : arc.names()) {
+        if (name.size() < 4 || name.compare(name.size() - 4, 4, ".spg") != 0) continue;
+        std::vector<uint8_t> data;
+        if (!arc.read(name, data)) continue;
+        auto systems = particles::readParticles(data);
+        for (size_t k = 0; k < systems.size(); ++k) {
+            particles::System sys(systems[k], 0.0f, 1e30f, uint32_t(0x9e3779b9u * (k + 1)) | 1u,
+                                  [](const std::string&) { return std::shared_ptr<Clip>(); });
+            if (sys.go(1.0f)) particleCount += sys.particles.size();
+        }
+        ++okSpg;
+    }
+    CHECK(okSpg > 0, "particle files read");
+    std::printf("particles: %zu files, %zu alive at t=1\n", okSpg, particleCount);
 }
 
 void testShaderModes() {
@@ -160,6 +177,10 @@ void testShaderModes() {
     CHECK(shaderModeForName("Rhino/sChandelierGlass.ssh") == ShaderMode::EnvGlass, "sChandelierGlass env glass");
     CHECK(shaderModeForName("Rhino/sColorDOF.ssh") == ShaderMode::ColorVertex, "sColorDOF vertex color");
     CHECK(shaderModeForName("Rhino/rFloor.ssh") == ShaderMode::FloorReflection, "rFloor reflection mode");
+    CHECK(shaderModeForName("ToyShop/oLampLightFlareSk.ssh") == ShaderMode::LampFlare, "lamp flare mode");
+    CHECK(shaderModeForName("ToyShop/oStreetLightFlareSk.ssh") == ShaderMode::LampFlareStreet, "street lamp flare mode");
+    CHECK(shaderModeForName("ToyShop/oLampLightBulbSk.ssh") == ShaderMode::LampBulb, "lamp bulb mode");
+    CHECK(shaderModeForName("ToyShop/oLampGlass.ssh") == ShaderMode::EnvGlass, "lamp glass env mode");
     CHECK(shaderModeForName("Rhino/rTable.ssh") == ShaderMode::TableReflection, "rTable reflection mode");
     CHECK(shaderModeForName("Unknown.ssh") == ShaderMode::Generic, "unknown shader falls back");
 }

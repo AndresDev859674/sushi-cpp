@@ -163,6 +163,9 @@ uniform int   u_shader_mode;   // ShaderMode exact backport selector
 #define SUSHI_SHADER_COLOR_VERTEX 11
 #define SUSHI_SHADER_FLOOR_REFLECTION 12
 #define SUSHI_SHADER_TABLE_REFLECTION 13
+#define SUSHI_SHADER_LAMP_FLARE 14
+#define SUSHI_SHADER_LAMP_FLARE_STREET 15
+#define SUSHI_SHADER_LAMP_BULB 16
 
 varying vec2 v_texcoord;
 varying vec3 v_normal;
@@ -277,6 +280,19 @@ void main() {
         gl_FragColor = vec4(v_color.rgb, 1.0);
         return;
     }
+    if (u_shader_mode == SUSHI_SHADER_LAMP_FLARE || u_shader_mode == SUSHI_SHADER_LAMP_FLARE_STREET) {
+        // oLampLightFlareSk / oStreetLightFlareSk Normal*:
+        // `o.rgb = ToneMapHDRColor(vColor * cFlare); o.a = cFlare.a` (street: *0.5).
+        vec4 cFlare = texture2D(u_base, earlyUv);
+        float a = cFlare.a * (u_shader_mode == SUSHI_SHADER_LAMP_FLARE_STREET ? 0.5 : 1.0);
+        gl_FragColor = vec4(u_base_color * cFlare.rgb * 0.25, a);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_LAMP_BULB) {
+        // oLampLightBulbSk Normal*: `o.rgb = 4.0 * cBaseColor; o.a = cBaseColor.a`.
+        gl_FragColor = vec4(4.0 * u_base_color, u_opacity);
+        return;
+    }
     if (u_shader_mode == SUSHI_SHADER_FLOOR_REFLECTION || u_shader_mode == SUSHI_SHADER_TABLE_REFLECTION) {
         // Rhino/rFloor.ssh / rTable.ssh Normal*:
         // lightmap diffuse + Fresnel-weighted projected `tReflection`.
@@ -380,6 +396,59 @@ void main() {
 }
 )GLSL";
 
+// Particle billboards (`Ps*` streams simplified to the values the simulation keeps).
+inline const char* kParticleVertex = R"GLSL(
+#version 120
+attribute vec3 a_position;
+attribute vec2 a_texcoord;   // billboard corner 0..1
+attribute vec4 a_color;
+attribute float a_size;
+attribute float a_texframe;
+
+uniform mat4 u_view;
+uniform mat4 u_projection;
+
+varying vec2 v_uv;
+varying vec4 v_color;
+varying float v_texframe;
+
+void main() {
+    vec4 view_pos = u_view * vec4(a_position, 1.0);
+    view_pos.xy += (a_texcoord * 2.0 - 1.0) * a_size;
+    gl_Position = u_projection * view_pos;
+    v_uv = a_texcoord;
+    v_color = a_color;
+    v_texframe = a_texframe;
+}
+)GLSL";
+
+inline const char* kParticleFragment = R"GLSL(
+#version 120
+uniform sampler2D u_color;
+uniform sampler2D u_mask;
+uniform vec2 u_tile;
+uniform int  u_color_set;
+uniform int  u_mask_set;
+
+varying vec2 v_uv;
+varying vec4 v_color;
+varying float v_texframe;
+
+void main() {
+    vec2 uv = v_uv;
+    if (u_color_set == 1 || u_mask_set == 1) {
+        float frame = floor(v_texframe + 0.5);
+        vec2 cell = vec2(mod(frame, u_tile.x), floor(frame / u_tile.x));
+        uv = (v_uv + cell) / u_tile;
+    }
+    vec4 c = u_color_set == 1 ? texture2D(u_color, uv) : vec4(1.0);
+    float a = u_mask_set == 1 ? texture2D(u_mask, uv).r : c.a;
+    vec3 rgb = (u_mask_set == 1 && u_color_set == 0) ? v_color.rgb : c.rgb * v_color.rgb;
+    gl_FragColor = vec4(rgb, a * v_color.a);
+    if (gl_FragColor.a < 0.004) discard;
+}
+)GLSL";
+
 // Shadow pass: reuse sceneVertex with only shadow matrix output; render depth into color.
 inline std::string shadowVertex(int maxBones) {
     // same skinning, output shadow-space position
@@ -445,6 +514,48 @@ varying vec2 v_uv;
 void main() {
     vec3 c = texture2D(u_image, v_uv).rgb;
     gl_FragColor = vec4(c, 1.0);   // scene alpha holds shadow data; output always opaque
+}
+)GLSL";
+
+// Glow/bloom helpers (bright pass, separable blur, composite). The original
+// Sushi glow is per-object with `RenderGlow`; this is a global approximation.
+inline const char* kBloomBrightFragment = R"GLSL(
+#version 120
+uniform sampler2D u_image;
+varying vec2 v_uv;
+void main() {
+    vec4 c = texture2D(u_image, v_uv);
+    float l = dot(c.rgb, vec3(0.3, 0.59, 0.11));
+    float k = max(l - 0.7, 0.0) / max(l, 1e-4);
+    gl_FragColor = vec4(c.rgb * k, 1.0);
+}
+)GLSL";
+
+inline const char* kBloomBlurFragment = R"GLSL(
+#version 120
+uniform sampler2D u_image;
+uniform vec2 u_texel;
+varying vec2 v_uv;
+void main() {
+    vec3 c = texture2D(u_image, v_uv).rgb * 0.227027;
+    c += (texture2D(u_image, v_uv + u_texel).rgb + texture2D(u_image, v_uv - u_texel).rgb) * 0.1945946;
+    c += (texture2D(u_image, v_uv + u_texel * 2.0).rgb + texture2D(u_image, v_uv - u_texel * 2.0).rgb) * 0.1216216;
+    c += (texture2D(u_image, v_uv + u_texel * 3.0).rgb + texture2D(u_image, v_uv - u_texel * 3.0).rgb) * 0.054054;
+    c += (texture2D(u_image, v_uv + u_texel * 4.0).rgb + texture2D(u_image, v_uv - u_texel * 4.0).rgb) * 0.016216;
+    gl_FragColor = vec4(c, 1.0);
+}
+)GLSL";
+
+inline const char* kBloomCompositeFragment = R"GLSL(
+#version 120
+uniform sampler2D u_scene;
+uniform sampler2D u_bloom;
+uniform float u_strength;
+varying vec2 v_uv;
+void main() {
+    vec4 scene = texture2D(u_scene, v_uv);
+    vec3 bloom = texture2D(u_bloom, v_uv).rgb;
+    gl_FragColor = vec4(scene.rgb + bloom * u_strength, 1.0);
 }
 )GLSL";
 

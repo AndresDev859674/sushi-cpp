@@ -224,6 +224,16 @@ glm::vec3 meshEditedVec(const Mesh& m, const std::vector<Edited>& overrides, con
     return or_;
 }
 
+glm::vec4 meshEditedVec4(const Mesh& m, const std::vector<Edited>& overrides, const std::vector<std::string>& names, glm::vec4 or_, float time) {
+    for (const std::string& name : names) {
+        for (const Edited& e : overrides)
+            if (e.name == name) { float v[4]; if (evalEdited(e, time, v)) return glm::vec4(v[0], v[1], v[2], v[3]); }
+        for (const MeshParam& p : m.params)
+            if (p.name == name && !p.values.empty()) { float v[4]; if (evalEdited(p.values[0], time, v)) return glm::vec4(v[0], v[1], v[2], v[3]); }
+    }
+    return or_;
+}
+
 struct SceneLightInfo {
     glm::vec3 position{0.0f};
     glm::vec3 direction{0.0f, 0.0f, -1.0f};
@@ -294,6 +304,10 @@ ShaderMode shaderModeForName(const std::string& shaderName) {
     if (n == "scolordof.ssh") return ShaderMode::ColorVertex;
     if (n == "rfloor.ssh") return ShaderMode::FloorReflection;
     if (n == "rtable.ssh") return ShaderMode::TableReflection;
+    if (n == "olamplightflaresk.ssh") return ShaderMode::LampFlare;
+    if (n == "ostreetlightflaresk.ssh") return ShaderMode::LampFlareStreet;
+    if (n == "olamplightbulbsk.ssh") return ShaderMode::LampBulb;
+    if (n == "olampglass.ssh" || n == "olampglassdroplets.ssh") return ShaderMode::EnvGlass;
     return ShaderMode::Generic;
 }
 
@@ -586,8 +600,12 @@ bool SushiEngine::init(int maxBones_) {
     if (maxBones < 1) maxBones = 1;
 
     if (!sceneProgram_.build(shaders::sceneVertex(maxBones), shaders::kSceneFragment, "sushi-scene")) return false;
+    if (!particleProgram_.build(shaders::kParticleVertex, shaders::kParticleFragment, "sushi-particles")) return false;
     if (!shadowProgram_.build(shaders::shadowVertex(maxBones), shaders::kShadowFragment, "sushi-shadow")) return false;
     if (!presentProgram_.build(shaders::kPresentVertex, shaders::kPresentFragment, "sushi-present")) return false;
+    if (!bloomBrightProgram_.build(shaders::kPresentVertex, shaders::kBloomBrightFragment, "sushi-bloom-bright")) return false;
+    if (!bloomBlurProgram_.build(shaders::kPresentVertex, shaders::kBloomBlurFragment, "sushi-bloom-blur")) return false;
+    if (!bloomCompositeProgram_.build(shaders::kPresentVertex, shaders::kBloomCompositeFragment, "sushi-bloom-composite")) return false;
     if (!copyProgram_.build(shaders::kPresentVertex, shaders::kCopyFragment, "sushi-copy")) return false;
     if (!overlayProgram_.build(shaders::kOverlayVertex, shaders::kOverlayFragment, "sushi-overlay")) return false;
 
@@ -618,8 +636,12 @@ bool SushiEngine::init(int maxBones_) {
 
 void SushiEngine::shutdown() {
     sceneProgram_ = gl::Program();
+    particleProgram_ = gl::Program();
     shadowProgram_ = gl::Program();
     presentProgram_ = gl::Program();
+    bloomBrightProgram_ = gl::Program();
+    bloomBlurProgram_ = gl::Program();
+    bloomCompositeProgram_ = gl::Program();
     copyProgram_ = gl::Program();
     overlayProgram_ = gl::Program();
     sceneMeshCache_.clear();
@@ -628,8 +650,11 @@ void SushiEngine::shutdown() {
     ownedTextures_.clear();
     models_.clear();
     instances_.clear();
+    particleSets_.clear();
     if (quadVbo_ && gl::pfnDeleteBuffers) { gl::pfnDeleteBuffers(1, &quadVbo_); quadVbo_ = 0; }
     sceneFbo_.reset();
+    bloomFboA_.reset();
+    bloomFboB_.reset();
     reflectionFbo_.reset();
     shadowFbo_.reset();
     postFbo_.reset();
@@ -644,11 +669,18 @@ void SushiEngine::ensureQuad() {
     gl::pfnBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-void SushiEngine::renderFullscreen(GLuint texture, gl::Program& prog, const std::string& samplerName) {
+void SushiEngine::renderFullscreen(GLuint texture, gl::Program& prog, const std::string& samplerName,
+                                   GLuint texture2, const std::string& samplerName2) {
     prog.use();
     if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture);
     prog.set1i(samplerName, 0);
+    if (texture2) {
+        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, texture2);
+        prog.set1i(samplerName2, 1);
+        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+    }
     gl::pfnBindBuffer(GL_ARRAY_BUFFER, quadVbo_);
     gl::pfnVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<void*>(0));
     gl::pfnEnableVertexAttribArray(0);
@@ -669,6 +701,11 @@ void SushiEngine::ensureFbo(int w, int h) {
     sceneFbo_->create(uint32_t(w), uint32_t(h));
     postFbo_ = std::make_unique<gl::Fbo>();
     postFbo_->create(uint32_t(w), uint32_t(h));
+    int bw = std::max(1, w / 4), bh = std::max(1, h / 4);
+    bloomFboA_ = std::make_unique<gl::Fbo>();
+    bloomFboA_->create(uint32_t(bw), uint32_t(bh));
+    bloomFboB_ = std::make_unique<gl::Fbo>();
+    bloomFboB_->create(uint32_t(bw), uint32_t(bh));
     if (!reflectionFbo_) {
         reflectionFbo_ = std::make_unique<gl::Fbo>();
         reflectionFbo_->create(512, 384);   // original `cReflection` 512x384
@@ -988,8 +1025,75 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
     }
 
     std::unordered_map<std::string, size_t> modelCache;
+    std::unordered_map<std::string, std::shared_ptr<Clip>> particleClips;
+    auto findParticleClip = [&](const std::string& name) -> std::shared_ptr<Clip> {
+        std::string key = lower(name);
+        auto it = particleClips.find(key);
+        if (it != particleClips.end()) return it->second;
+        std::vector<uint8_t> data;
+        if (!arc.read("Objects/" + name, data)) return nullptr;
+        try {
+            Animation a = readAnimation(data);
+            auto clip = std::make_shared<Clip>(a);
+            particleClips[key] = clip;
+            return clip;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "particle animation %s: %s\n", name.c_str(), e.what());
+            return nullptr;
+        }
+    };
+
     for (const std::string& line : lines) {
-        if (line.rfind("PG_Global", 0) == 0) continue;  // particle systems not ported
+        if (line.rfind("PG_Global", 0) == 0) {
+            std::vector<std::string> toks = tokenize(line);
+            std::string spg;
+            if (!findExt(toks, ".spg", spg)) { err = "bad particle line " + line; return false; }
+            float start = moment(line, "Start", 0.0f);
+            float end = moment(line, "End", 1e30f);
+            std::vector<uint8_t> data;
+            if (!arc.read("Objects/" + spg, data)) { err = "no Objects/" + spg; return false; }
+            std::vector<particles::Source> sources;
+            try { sources = particles::readParticles(data); }
+            catch (const std::exception& e) { err = spg + ": " + e.what(); return false; }
+            for (size_t k = 0; k < sources.size(); ++k) {
+                particles::Source& source = sources[k];
+                // Animations named anywhere in the system text.
+                std::function<void(const particles::Node&)> collect = [&](const particles::Node& n) {
+                    for (const std::string& w : n.words) {
+                        std::string lw = lower(w);
+                        if (lw.size() >= 4 && lw.compare(lw.size() - 4, 4, ".sa2") == 0) findParticleClip(w);
+                    }
+                    for (const particles::Node& c : n.children) collect(c);
+                };
+                collect(source.text);
+                auto lookup = [&](const std::string& name) { return findParticleClip(name); };
+
+                ParticleInstance inst;
+                uint32_t seed = (0x9e3779b9u * uint32_t(particleSets_.size() * 16 + k + 1)) | 1u;
+                inst.system = std::make_unique<particles::System>(source, start, end, seed, lookup);
+                const particles::Node* shaderNode = source.text.child("Shader");
+                if (shaderNode && shaderNode->words.size() > 1) inst.shader = shaderNode->words[1];
+                int bestColor = -1, bestMask = -1;
+                for (size_t ti = 0; ti < source.textures.size() && ti < source.header.textures.size(); ++ti) {
+                    GLuint id = 0;
+                    try { id = uploadSushiTexture(source.textures[ti]); }
+                    catch (const std::exception& e) { std::fprintf(stderr, "particle texture: %s\n", e.what()); }
+                    const std::string slot = lower(source.header.textures[ti].second);
+                    TexFormat fmt = source.textures[ti].format();
+                    bool mask = fmt == TexFormat::L8 || fmt == TexFormat::Ati1n;
+                    bool color = !mask && fmt != TexFormat::Ati2n && !source.textures[ti].isCube();
+                    if (mask) {
+                        int score = slot == "tbase" ? 3 : slot == "topacity" ? 2 : 1;
+                        if (score > bestMask) { bestMask = score; inst.maskTexture = id; }
+                    } else if (color) {
+                        int score = slot == "tlightmap" ? 3 : slot == "tbase" ? 2 : 1;
+                        if (score > bestColor) { bestColor = score; inst.colorTexture = id; }
+                    }
+                }
+                particleSets_.push_back(std::move(inst));
+            }
+            continue;
+        }
         bool global = line.rfind("Global", 0) == 0 || line.rfind("SGlobal", 0) == 0;
         if (!global) { err = "unknown object " + line; return false; }
 
@@ -1251,6 +1355,9 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         if (!call.mesh || call.count == 0) continue;
         if (call.transparent != transparentPass && !shadowPass) continue;
 
+        if (!shadowPass && transparentPass)
+            glBlendFunc(GL_SRC_ALPHA, call.additiveBlend ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+
         if (shadowPass) prog.setMat4("u_shadow_mvp", viewProj * call.model);
         else {
             prog.setMat4("u_mvp", viewProj * call.model);
@@ -1389,6 +1496,76 @@ gl::Mesh* objSubdrawMorphMesh(const Mesh& m, const SubDraw& sub, float local,
     startOut = sub.start;
     countOut = sub.count;
     return ptr;
+}
+
+namespace {
+struct ParticleVertex {
+    float pos[3];
+    float uv[2];
+    float color[4];
+    float size;
+    float texframe;
+};
+}  // namespace
+
+void SushiEngine::renderParticles(float time, const glm::mat4& view, const glm::mat4& projection) {
+    if (particleSets_.empty()) return;
+    particleProgram_.use();
+    particleProgram_.setMat4("u_view", view);
+    particleProgram_.setMat4("u_projection", projection);
+    particleProgram_.set1i("u_base", 0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
+    for (ParticleInstance& inst : particleSets_) {
+        if (!inst.system || !inst.system->go(time)) continue;
+        std::vector<particles::Particle>& list = inst.system->particles;
+        if (list.empty()) continue;
+        std::vector<const particles::Particle*> order;
+        order.reserve(list.size());
+        for (const particles::Particle& p : list) order.push_back(&p);
+        if (inst.system->sort) {
+            std::stable_sort(order.begin(), order.end(), [&](const particles::Particle* a, const particles::Particle* b) {
+                return glm::dot(b->position - eye, b->position - eye) < glm::dot(a->position - eye, a->position - eye);
+            });
+        }
+        static const float corners[4][2] = {{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}};
+        std::vector<ParticleVertex> verts;
+        verts.reserve(order.size() * 4);
+        inst.indices.clear();
+        inst.indices.reserve(order.size() * 6);
+        for (size_t i = 0; i < order.size(); ++i) {
+            const particles::Particle& p = *order[i];
+            for (const auto& corner : corners) {
+                ParticleVertex v{};
+                v.pos[0] = p.position.x; v.pos[1] = p.position.y; v.pos[2] = p.position.z;
+                v.uv[0] = corner[0]; v.uv[1] = corner[1];
+                v.color[0] = p.color.r; v.color[1] = p.color.g; v.color[2] = p.color.b; v.color[3] = p.color.a;
+                v.size = p.size;
+                v.texframe = p.texFrame;
+                verts.push_back(v);
+            }
+            uint32_t first = uint32_t(i * 4);
+            for (uint32_t n : {0u, 1u, 2u, 0u, 2u, 3u}) inst.indices.push_back(first + n);
+        }
+        if (!inst.mesh) inst.mesh = std::make_unique<gl::Mesh>();
+        inst.mesh->uploadRaw(verts.data(), verts.size() * sizeof(ParticleVertex), inst.indices.data(), inst.indices.size(),
+                             sizeof(ParticleVertex), {{0, 3}, {2, 2}, {5, 4}, {8, 1}, {9, 1}});
+        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, inst.colorTexture ? inst.colorTexture : blankTexture_);
+        particleProgram_.set1i("u_color_set", inst.colorTexture ? 1 : 0);
+        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, inst.maskTexture ? inst.maskTexture : blankTexture_);
+        particleProgram_.set1i("u_mask_set", inst.maskTexture ? 1 : 0);
+        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+        particleProgram_.set2f("u_tile", inst.system->tile.x, inst.system->tile.y);
+        inst.mesh->drawAll();
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
 }
 
 // ---------------- full render ----------------
@@ -1577,6 +1754,20 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     call.emissive = glm::vec3(0.0f);
                     call.opacity = 1.0f;
                     call.bumpScale = 1.0f;
+                } else if (shaderMode == ShaderMode::LampFlare || shaderMode == ShaderMode::LampFlareStreet) {
+                    float def = shaderMode == ShaderMode::LampFlare ? 1.0f : 0.7f;
+                    call.baseColor = meshEditedVec(mesh, sub.params, {"vColor"}, glm::vec3(def, def * 0.9f, def * 0.7f), local);
+                    call.baseColor *= meshEditedFloat(mesh, sub.params, {"fBrightness"}, 1.0f, local);
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.opacity = 1.0f;
+                    call.additiveBlend = true;
+                } else if (shaderMode == ShaderMode::LampBulb) {
+                    glm::vec4 bulb = meshEditedVec4(mesh, sub.params, {"cBaseColor"}, glm::vec4(1.0f, 0.8f, 0.4f, 1.0f), local);
+                    call.baseColor = glm::vec3(bulb);
+                    call.opacity = bulb.a;
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
                 } else if (fullBright) {
                     // original FullBright shaders read base texture + `fGlowAmount`,
                     // not generic diffuse/specular/emissive/base-color parameters.
@@ -1740,10 +1931,35 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
+    // particles draw after opaque + transparent geometry, into the same target
+    renderParticles(time, view, projection);
+
     if (useFbo) {
         targetColorTex = sceneFbo_->colorTexture();
-        // post-processing pass: scene -> post -> window copy; we simply scene->window via present shader
         sceneFbo_->unbind();
+        bool glow = bloomFboA_ && bloomFboA_->valid() && bloomFboB_ && bloomFboB_->valid();
+        if (glow) {
+            int bw = int(bloomFboA_->width()), bh = int(bloomFboA_->height());
+            // bright pass
+            bloomFboA_->bind();
+            glViewport(0, 0, bw, bh);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_BLEND);
+            glDisable(GL_CULL_FACE);
+            renderFullscreen(targetColorTex, bloomBrightProgram_, "u_image");
+            // horizontal blur
+            bloomFboB_->bind();
+            glViewport(0, 0, bw, bh);
+            bloomBlurProgram_.use();
+            bloomBlurProgram_.set2f("u_texel", 1.0f / float(bw), 0.0f);
+            renderFullscreen(bloomFboA_->colorTexture(), bloomBlurProgram_, "u_image");
+            // vertical blur
+            bloomFboA_->bind();
+            glViewport(0, 0, bw, bh);
+            bloomBlurProgram_.use();
+            bloomBlurProgram_.set2f("u_texel", 0.0f, 1.0f / float(bh));
+            renderFullscreen(bloomFboB_->colorTexture(), bloomBlurProgram_, "u_image");
+        }
         if (gl::pfnBindFramebuffer) gl::pfnBindFramebuffer(GL_FRAMEBUFFER, 0);
         glViewport(0, 0, width, height);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -1751,7 +1967,13 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_CULL_FACE);
-        renderFullscreen(targetColorTex, presentProgram_, "u_image");
+        if (glow) {
+            bloomCompositeProgram_.use();
+            bloomCompositeProgram_.set1f("u_strength", 0.8f);
+            renderFullscreen(targetColorTex, bloomCompositeProgram_, "u_scene", bloomFboA_->colorTexture(), "u_bloom");
+        } else {
+            renderFullscreen(targetColorTex, presentProgram_, "u_image");
+        }
     }
 }
 

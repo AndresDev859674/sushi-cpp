@@ -81,6 +81,8 @@ public:
 private:
     GLuint vbo_ = 0, ibo_ = 0;
     size_t indexCount_ = 0;
+    // When set, draw binds this interleaved layout instead of canonical attributes.
+    std::vector<std::pair<int, int>> rawAttribs_;
 };
 
 // attribute locations

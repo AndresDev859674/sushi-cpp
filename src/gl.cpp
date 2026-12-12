@@ -209,6 +209,8 @@ bool Program::build(const std::string& vsSource, const std::string& fsSource, co
             pfnBindAttribLocation(prog, 2, "a_color");   // fullscreen overlay
         pfnBindAttribLocation(prog, kAttrTangent, "a_tangent");
         pfnBindAttribLocation(prog, kAttrBinormal, "a_binormal");
+        pfnBindAttribLocation(prog, 8, "a_size");
+        pfnBindAttribLocation(prog, 9, "a_texframe");
         // fullscreen quad / overlay attributes (separate programs)
         if (vsSource.find("a_pos") != std::string::npos) pfnBindAttribLocation(prog, 0, "a_pos");
         if (vsSource.find("a_uv") != std::string::npos) pfnBindAttribLocation(prog, 1, "a_uv");
@@ -272,8 +274,30 @@ Mesh::~Mesh() {
     if (ibo_ && pfnDeleteBuffers) pfnDeleteBuffers(1, &ibo_);
 }
 
+void Mesh::uploadRaw(const void* vertexData, size_t vertexBytes, const uint32_t* indices, size_t indexCount, int stride,
+                     const std::vector<std::pair<int, int>>& attribs) {
+    if (!pfnGenBuffers || indexCount == 0 || vertexBytes == 0) return;
+    if (!vbo_) pfnGenBuffers(1, &vbo_);
+    if (!ibo_) pfnGenBuffers(1, &ibo_);
+    pfnBindBuffer(GL_ARRAY_BUFFER, vbo_);
+    pfnBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertexBytes), vertexData, GL_STREAM_DRAW);
+    pfnBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
+    pfnBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(indexCount * sizeof(uint32_t)), indices, GL_STREAM_DRAW);
+    int offset = 0;
+    for (const auto& [location, components] : attribs) {
+        pfnVertexAttribPointer(location, components, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(intptr_t(offset)));
+        pfnEnableVertexAttribArray(location);
+        offset += components * int(sizeof(float));
+    }
+    indexCount_ = indexCount;
+    rawAttribs_ = attribs;
+    pfnBindBuffer(GL_ARRAY_BUFFER, 0);
+    pfnBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
 void Mesh::upload(const std::vector<CanonicalVertex>& verts, const std::vector<uint32_t>& indices) {
     if (!pfnGenBuffers) return;
+    rawAttribs_.clear();
     if (!vbo_) pfnGenBuffers(1, &vbo_);
     if (!ibo_) pfnGenBuffers(1, &ibo_);
     pfnBindBuffer(GL_ARRAY_BUFFER, vbo_);
@@ -317,9 +341,22 @@ void Mesh::draw(uint32_t start, uint32_t count) const {
     if (!valid() || count == 0) return;
     pfnBindBuffer(GL_ARRAY_BUFFER, vbo_);
     pfnBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
-    bindCanonicalAttribs();
-    glDrawElements(GL_TRIANGLES, GLsizei(count), GL_UNSIGNED_INT, reinterpret_cast<void*>(size_t(start) * 4));
-    unbindCanonicalAttribs();
+    if (!rawAttribs_.empty()) {
+        int offset = 0;
+        int stride = 0;
+        for (const auto& a : rawAttribs_) stride += a.second * int(sizeof(float));
+        for (const auto& [location, components] : rawAttribs_) {
+            pfnVertexAttribPointer(location, components, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(intptr_t(offset)));
+            pfnEnableVertexAttribArray(location);
+            offset += components * int(sizeof(float));
+        }
+        glDrawElements(GL_TRIANGLES, GLsizei(count), GL_UNSIGNED_INT, reinterpret_cast<void*>(size_t(start) * 4));
+        for (const auto& a : rawAttribs_) pfnDisableVertexAttribArray(a.first);
+    } else {
+        bindCanonicalAttribs();
+        glDrawElements(GL_TRIANGLES, GLsizei(count), GL_UNSIGNED_INT, reinterpret_cast<void*>(size_t(start) * 4));
+        unbindCanonicalAttribs();
+    }
     pfnBindBuffer(GL_ARRAY_BUFFER, 0);
     pfnBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }

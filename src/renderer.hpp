@@ -15,6 +15,7 @@
 #include "gl.hpp"
 #include "mesh.hpp"
 #include "object.hpp"
+#include "particles.hpp"
 #include "scene.hpp"
 #include "settings.hpp"
 #include "texture.hpp"
@@ -64,6 +65,9 @@ enum class ShaderMode : int {
     ColorVertex = 11,        // sColorDOF
     FloorReflection = 12,    // rFloor (cReflection projected)
     TableReflection = 13,    // rTable (cReflection projected + glow)
+    LampFlare = 14,          // oLampLightFlareSk
+    LampFlareStreet = 15,    // oStreetLightFlareSk
+    LampBulb = 16,           // oLampLightBulbSk
 };
 
 ShaderMode shaderModeForName(const std::string& shaderName);
@@ -93,6 +97,7 @@ struct DrawCall {
     glm::vec3 reflectionTint{0.4f};
     float opacity = 1.0f;
     bool castsShadow = true;
+    bool additiveBlend = false;   // original Src(SrcAlpha) Dest(One)
 };
 
 class SushiEngine {
@@ -188,6 +193,18 @@ private:
     };
     std::vector<std::unique_ptr<Model>> models_;
     std::vector<Instance> instances_;
+
+    // `PG_Global` particle systems.
+    struct ParticleInstance {
+        std::unique_ptr<particles::System> system;
+        std::string shader;
+        GLuint colorTexture = 0;   // DXT/ARGB color (e.g. tLightMap)
+        GLuint maskTexture = 0;    // ATI1N/L8 mask (e.g. tBase, tOpacity)
+        glm::vec2 tile{1.0f, 1.0f};
+        std::unique_ptr<gl::Mesh> mesh;
+        std::vector<uint32_t> indices;
+    };
+    std::vector<ParticleInstance> particleSets_;
     std::unordered_map<uint64_t, std::unique_ptr<gl::Mesh>> objMeshCache_;   // per (model,mesh,vb,ib)
     std::vector<std::unique_ptr<gl::Mesh>> morphScratch_;   // per-frame CPU morph output, valid until render returns
 
@@ -198,12 +215,18 @@ private:
     GLuint checkerTexture_ = 0;
 
     gl::Program sceneProgram_;
+    gl::Program particleProgram_;
     gl::Program shadowProgram_;
     gl::Program presentProgram_;
+    gl::Program bloomBrightProgram_;
+    gl::Program bloomBlurProgram_;
+    gl::Program bloomCompositeProgram_;
     gl::Program copyProgram_;
     gl::Program overlayProgram_;
 
     std::unique_ptr<gl::Fbo> sceneFbo_;
+    std::unique_ptr<gl::Fbo> bloomFboA_;
+    std::unique_ptr<gl::Fbo> bloomFboB_;
     std::unique_ptr<gl::Fbo> reflectionFbo_;
     int renderWidth_ = 0, renderHeight_ = 0;
     std::unique_ptr<gl::Fbo> shadowFbo_;
@@ -223,8 +246,10 @@ private:
                      const glm::mat4& shadowMatrix, const glm::vec3& camPos, const glm::vec3& lightDir,
                      const glm::vec3& lightColor, const glm::vec3& ambient, GLuint shadowTex, bool shadowsEnabled,
                      bool transparentPass);
-    void renderFullscreen(GLuint texture, gl::Program& prog, const std::string& samplerName);
+    void renderFullscreen(GLuint texture, gl::Program& prog, const std::string& samplerName,
+                          GLuint texture2 = 0, const std::string& samplerName2 = "");
     void renderShadowPass(const std::vector<DrawCall>& shadowCalls, const glm::mat4& lightViewProj);
+    void renderParticles(float time, const glm::mat4& view, const glm::mat4& projection);
     void ensureFbo(int w, int h);
     void ensureQuad();
 

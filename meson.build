@@ -44,6 +44,7 @@ sushi_sources = files(
   'src/gl.cpp',
   'src/renderer.cpp',
   'src/cube.cpp',
+  'src/particles.cpp',
   'src/audio.cpp',
   'src/show.cpp',
 )

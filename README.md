@@ -196,10 +196,28 @@ choose faithful GLSL120 backports.
   original Sushi; engine reads `Sushi2.ini` inside `Sushi.ati`, as upstream.
 - **Objects + instances** `Objects/{set}.ini`: `Global`/`SGlobal`, `.so2` +
   `.sa2`, `Start(...)`, `End(...)`, `End(Flypath)`, `Start(Frame,n)`,
-  `Name(...)`, `NoNormal`, `NoReflect`, `PG_Global` (particle systems are
-  recognized but **not** simulated), `morphMeshes` replace object meshes,
-  `moment`. `PG_Global` skipped. Other per-part `Objects(...)`/`Lights(...)`
-  scene sets beyond scene 0 not loaded in the simplified player.
+  `Name(...)`, `NoNormal`, `NoReflect`, `PG_Global` particle systems,
+  `morphMeshes` replace object meshes, `moment`. Other per-part
+  `Objects(...)`/`Lights(...)` scene sets beyond scene 0 not loaded in the
+  simplified player.
+
+**Particles (`.spg`).** `SushiParticles01.03.00` text tree, per-system shader
+header, textures and `KeyFrameTexSize` curves are read. `ParticleSystem`,
+`Emitter` `EmissionRate` / `Velocity` / `Color` / `Lifetime` / `Size` /
+`Rotation` / `TexFrame` / `AddEmitterVelocity`, `Shape` (Ellipsoid, Box,
+Cylinder, Torus, Plane), `Transform` (including `.sa2` animation),
+`Action` `AttribAnim` / `ConstAccel` / `Damping` / `Wander` / `Kill` /
+`ObjectBasedAdvect`, `Param` `Fixed` / `Random` / `KeyFrame` / `Curve` /
+`Additive` / `KeyFrameChannel`, `ShaderParameters`, `TextureTile`,
+`MaxParticles`, `WarmUp`, `Sort`, `Start`/`End` are simulated at the original
+fixed `1/60` s step with the original repeatable RNG. `PG_Global` lines create
+the systems, upload their textures, and draw billboards after scene/objects.
+**Simplified:** the original `pBB*` pixel shaders (lighting, bump, opacity,
+environment, splatter) are replaced by one billboard shader that samples a 2D
+color texture (e.g. `tLightMap`) and an `ATI1N`/`L8` mask texture (e.g.
+`tBase`, `tOpacity`) separately, using mask red as alpha and `Ps*` corner
+coordinates, color, size and texture frame. `ATI2N` bump maps are not used as
+base color. Original particle render targets/composites are not reproduced.
 
 **Morph shapes.** Animation-supplied `morphMeshes` render instead of ordinary
 object meshes. `frameKeys`, `frames`, repeat time, `locate`, `tween`, per-vertex
@@ -263,7 +281,11 @@ scope are not implemented.
   params; `oGasSignAnimFullBrightSk` `Normal*` `(1-.5*glow)*cBase*.25`;
   `oSkyDomeDOF` unlit; `sLightmapDOF` + `oLightmapSkDOF` lightmap-only;
   `sLightRod` unlit `incandescent + cBase`. Multi-UV / FastRT / render-target /
-  DOF / Glow / reflection variants are not claimed. **`Logo2.tga` overlay**
+  `oLampLightFlareSk`/`oStreetLightFlareSk` additive flare
+  `ToneMapHDRColor(vColor*cFlare)` with `fBrightness`, `oLampLightBulbSk`
+  `4*cBaseColor`, `oLampGlass*` mapped to the environment-glass mode. DOF /
+  original per-object Glow / reflection variants are not claimed.
+  **`Logo2.tga` overlay**
   (including Rhinofx logo; `L`); remaining lighting/shading simplified.
   **Shadow pass**: FBO shadow map
   from first scene spot light (or fallback sun), `u_shadow_matrix`, shadow
@@ -313,13 +335,15 @@ This is a faithful loader + renderer skeleton, not a pixel-perfect reproduction.
 Not implemented vs upstream: original HLSL multi-pass shader recompilation and
 shader-parameter blocks; Lua `.sds` frame scripting (`Sushi2.ini` picks scene
 set + fly path; rendering is scene + objects + cube); full multipass
-targets/bloom/depth-of-field/glow; shadow map quality; scene-local
+targets/depth-of-field/original per-object glow (a global bright-pass bloom
+approximation is implemented); shadow map quality; scene-local
 post-processing; full script-driven per-mirror reflection targets; scene `Lights(...)` per-part switching; `FastRT`
 light textures; light *animation* sampling; object-ambient lighting details;
 remaining original additive morph shape weights (`Weights`, `weighted_shape`,
 strongest shapes, `MorphWeight`, `SOLMorphWeightsADB`, `Morph` shader
-blending, `morphlerp0/1`, multi-stream shape selection); particle systems
-(`.spg`, `PG_Global`); `dec3n` GPU widening (implemented on load); extra
+blending, `morphlerp0/1`, multi-stream shape selection); original `pBB*`
+particle shaders and particle render targets (`.spg` simulation is
+implemented); Lua `.sds` scripting; `dec3n` GPU widening (implemented on load); extra
 texture formats rendering (half float, snorm, 10-bit, PCA `S8888` are *loaded*;
 rendered as converted RGBA8); external `.so2` `.sa2` in `morphMeshes`; chapter
 `jumps`; overlays
