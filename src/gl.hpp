@@ -35,6 +35,7 @@ public:
     int uniform(const std::string& name);  // cached location, -1 if none
     void set1i(const std::string& n, int v);
     void set1f(const std::string& n, float v);
+    void set2f(const std::string& n, float x, float y);
     void set3f(const std::string& n, float x, float y, float z);
     void set3f(const std::string& n, const glm::vec3& v);
     void set4f(const std::string& n, float x, float y, float z, float w);

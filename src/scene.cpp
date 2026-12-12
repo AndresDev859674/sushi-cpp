@@ -324,7 +324,8 @@ SceneFile readImpl(const std::vector<uint8_t>& data, bool globals, bool forceV18
     for (const uint8_t* s : shaderRaw) shaderRawVec.emplace_back(s, s + 0x90);
 
     auto mirrorsRaw = r->records(Reader::count_at(hp, 0xfa), 0x290);
-    (void)mirrorsRaw;
+    std::vector<std::vector<uint8_t>> mirrorsRawVec;
+    for (const uint8_t* m : mirrorsRaw) mirrorsRawVec.emplace_back(m, m + 0x290);
     if (Reader::count_at(hp, 0x10a) != 0) throw Error("unsupported 0x310 table");
 
     // Remaining fixed tables come *before* per-record variable data, in table order.
@@ -463,6 +464,20 @@ SceneFile readImpl(const std::vector<uint8_t>& data, bool globals, bool forceV18
         s.header = readShaderHeader(*r);
         s.table88 = table(*r, raw.data(), 0x88, 0x91);
         out.shaders.push_back(std::move(s));
+    }
+
+    out.mirrors.reserve(mirrorsRawVec.size());
+    for (const auto& raw : mirrorsRawVec) {
+        Mirror m;
+        m.raw = raw;
+        const uint8_t* rp = raw.data();
+        size_t at0[3] = {0x218, 0x224, 0x22c};
+        size_t at1[3] = {0x234, 0x240, 0x248};
+        size_t at2[3] = {0x250, 0x25c, 0x264};
+        m.sets[0] = visibility(*r, rp, at0);
+        m.sets[1] = visibility(*r, rp, at1);
+        m.sets[2] = visibility(*r, rp, at2);
+        out.mirrors.push_back(std::move(m));
     }
 
     return out;

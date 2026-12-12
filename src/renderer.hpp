@@ -41,7 +41,7 @@ struct SubDraw {
 std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx = 0);
 
 // Convert one Sushi mesh vertex buffer (frame 0) to canonical GPU vertices.
-bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::CanonicalVertex>& verts);
+bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::CanonicalVertex>& verts, size_t frame = 0);
 
 // Convert scene chunk stream+vertex buffer to canonical GPU vertices + chosen indices.
 bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
@@ -57,6 +57,13 @@ enum class ShaderMode : int {
     UnlitTexture = 4,        // Rhino/oSkyDomeDOF.ssh
     LightmapOnly = 5,        // sLightmapDOF / oLightmapSkDOF
     UnlitAdd = 6,            // sLightRod
+    LightmapBase = 7,        // sBaseLightmapDOF / oBaseLightmapSkDOF
+    LightmapIlluminate = 8,  // sBaseLightmapIlluminateDOF
+    LightmapEnv = 9,         // sBaseLightmapMetalDOF reflection term
+    EnvGlass = 10,           // sChandelierGlass
+    ColorVertex = 11,        // sColorDOF
+    FloorReflection = 12,    // rFloor (cReflection projected)
+    TableReflection = 13,    // rTable (cReflection projected + glow)
 };
 
 ShaderMode shaderModeForName(const std::string& shaderName);
@@ -81,6 +88,9 @@ struct DrawCall {
     float shininess = 32.0f;
     float bumpScale = 1.0f;
     bool bumpXyScale = false;   // original `SiComputeNormalATI2Nxy` vs `SiComputeNormalATI2N`
+    GLuint reflectionTexture = 0;   // planar/captured reflection for `tReflection`
+    float reflectionStrength = 0.1f;
+    glm::vec3 reflectionTint{0.4f};
     float opacity = 1.0f;
     bool castsShadow = true;
 };
@@ -153,8 +163,13 @@ private:
     std::vector<SceneItem> sceneItems_;
 
     std::unordered_map<uint64_t, std::unique_ptr<gl::Mesh>> sceneMeshCache_;
+    std::vector<long> sceneTexIds_;   // GL ids by scene texture index, kept across scene merges
     std::vector<int> sceneBaseSlot_;
     std::vector<GLuint> sceneBaseTex_;
+    std::vector<std::vector<GLuint>> sceneSlotTex_;   // per draw: GL texture by shader texture slot
+    std::vector<GLuint> sceneLightTex_;               // per draw: lightmap slot
+    std::vector<GLuint> sceneBumpTex_;                // per draw: bump slot
+    std::vector<GLuint> sceneCubeTex_;                // per draw: cube slot
 
     struct Model {
         std::string name;
@@ -189,6 +204,8 @@ private:
     gl::Program overlayProgram_;
 
     std::unique_ptr<gl::Fbo> sceneFbo_;
+    std::unique_ptr<gl::Fbo> reflectionFbo_;
+    int renderWidth_ = 0, renderHeight_ = 0;
     std::unique_ptr<gl::Fbo> shadowFbo_;
     std::unique_ptr<gl::Fbo> postFbo_;
     int fboW_ = 0, fboH_ = 0;
@@ -200,7 +217,7 @@ private:
     void rebuildSceneResources();
     gl::Mesh* objMesh(size_t modelIdx, size_t meshIdx, size_t vbGlobal, size_t ibSlot, uint32_t& startOut, uint32_t& countOut);
     // build/find per-subdraw mesh
-    gl::Mesh* objSubdrawMesh(size_t modelIdx, size_t meshIdx, const SubDraw& sub, uint32_t& startOut, uint32_t& countOut);
+    gl::Mesh* objSubdrawMesh(size_t modelIdx, size_t meshIdx, const SubDraw& sub, uint32_t& startOut, uint32_t& countOut, int frame = 0);
 
     void renderCalls(const std::vector<DrawCall>& calls, bool shadowPass, const glm::mat4& viewProj,
                      const glm::mat4& shadowMatrix, const glm::vec3& camPos, const glm::vec3& lightDir,

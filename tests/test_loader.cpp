@@ -134,13 +134,15 @@ void testRealAssets() {
     // every object + animation parses strictly
     size_t okSo = 0, okSa = 0;
     for (const auto& name : arc.names()) {
-        if (name.size() >= 4 && name.substr(name.size() - 4) == ".so2") { Object o = readObject(*arc.get(name)); (void)o; ++okSo; }
-        if (name.size() >= 4 && name.substr(name.size() - 4) == ".sa2") { Animation a = readAnimation(*arc.get(name)); (void)a; ++okSa; }
+        std::vector<uint8_t> data;
+        if (name.size() >= 4 && name.substr(name.size() - 4) == ".so2" && arc.read(name, data)) { Object o = readObject(data); (void)o; ++okSo; }
+        if (name.size() >= 4 && name.substr(name.size() - 4) == ".sa2" && arc.read(name, data)) { Animation a = readAnimation(data); (void)a; ++okSa; }
     }
     CHECK(okSo > 0 && okSa > 0, "objects + animations read");
     std::printf("real assets: %zu .so2 %zu .sa2\n", okSo, okSa);
     // scene
-    if (const auto* data = arc.get("Scenes/Scene.ati")) { SceneFile s = readSceneFile(*data); CHECK(s.scene.draws.size() > 0, "scene draws"); }
+    std::vector<uint8_t> sceneData;
+    if (arc.read("Scenes/Scene.ati", sceneData)) { SceneFile s = readSceneFile(sceneData); CHECK(s.scene.draws.size() > 0, "scene draws"); }
 }
 
 void testShaderModes() {
@@ -151,7 +153,14 @@ void testShaderModes() {
     CHECK(shaderModeForName("Rhino/sLightmapDOF.ssh") == ShaderMode::LightmapOnly, "sLightmapDOF shader mode");
     CHECK(shaderModeForName("Rhino/oLightmapSkDOF.ssh") == ShaderMode::LightmapOnly, "oLightmapSkDOF shader mode");
     CHECK(shaderModeForName("Rhino/sLightRod.ssh") == ShaderMode::UnlitAdd, "sLightRod shader mode");
-    CHECK(shaderModeForName("Rhino/sBaseLightmapDOF.ssh") == ShaderMode::Generic, "multi-UV shader not falsely claimed");
+    CHECK(shaderModeForName("Rhino/sBaseLightmapDOF.ssh") == ShaderMode::LightmapBase, "sBaseLightmapDOF lightmap*base");
+    CHECK(shaderModeForName("Rhino/oBaseLightmapSkDOF.ssh") == ShaderMode::LightmapBase, "oBaseLightmapSkDOF lightmap*base");
+    CHECK(shaderModeForName("Rhino/sBaseLightmapIlluminateDOF.ssh") == ShaderMode::LightmapIlluminate, "sBaseLightmapIlluminateDOF illuminate");
+    CHECK(shaderModeForName("Rhino/sBaseLightmapMetalDOF.ssh") == ShaderMode::LightmapEnv, "sBaseLightmapMetalDOF env term");
+    CHECK(shaderModeForName("Rhino/sChandelierGlass.ssh") == ShaderMode::EnvGlass, "sChandelierGlass env glass");
+    CHECK(shaderModeForName("Rhino/sColorDOF.ssh") == ShaderMode::ColorVertex, "sColorDOF vertex color");
+    CHECK(shaderModeForName("Rhino/rFloor.ssh") == ShaderMode::FloorReflection, "rFloor reflection mode");
+    CHECK(shaderModeForName("Rhino/rTable.ssh") == ShaderMode::TableReflection, "rTable reflection mode");
     CHECK(shaderModeForName("Unknown.ssh") == ShaderMode::Generic, "unknown shader falls back");
 }
 

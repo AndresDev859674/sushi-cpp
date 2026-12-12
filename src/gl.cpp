@@ -28,6 +28,7 @@ PFNGLDELETEPROGRAMPROC pfnDeleteProgram = nullptr;
 PFNGLUSEPROGRAMPROC pfnUseProgram = nullptr;
 PFNGLGETUNIFORMLOCATIONPROC pfnGetUniformLocation = nullptr;
 PFNGLUNIFORM1IPROC pfnUniform1i = nullptr;
+PFNGLUNIFORM2FPROC pfnUniform2f = nullptr;
 PFNGLUNIFORM1FPROC pfnUniform1f = nullptr;
 PFNGLUNIFORM3FPROC pfnUniform3f = nullptr;
 PFNGLUNIFORM3FVPROC pfnUniform3fv = nullptr;
@@ -98,6 +99,7 @@ bool load(ProcLoader loader) {
     loadProc(pfnUseProgram, "glUseProgram");
     loadProc(pfnGetUniformLocation, "glGetUniformLocation");
     loadProc(pfnUniform1i, "glUniform1i");
+    loadProc(pfnUniform2f, "glUniform2f");
     loadProc(pfnUniform1f, "glUniform1f");
     loadProc(pfnUniform3f, "glUniform3f");
     loadProc(pfnUniform3fv, "glUniform3fv");
@@ -240,6 +242,9 @@ int Program::uniform(const std::string& name) {
 
 void Program::set1i(const std::string& n, int v) { int l = uniform(n); if (l >= 0) pfnUniform1i(l, v); }
 void Program::set1f(const std::string& n, float v) { int l = uniform(n); if (l >= 0) pfnUniform1f(l, v); }
+void Program::set2f(const std::string& n, float x, float y) {
+    int l = uniform(n); if (l >= 0 && pfnUniform2f) pfnUniform2f(l, x, y);
+}
 void Program::set3f(const std::string& n, float x, float y, float z) { int l = uniform(n); if (l >= 0) pfnUniform3f(l, x, y, z); }
 void Program::set3f(const std::string& n, const glm::vec3& v) { set3f(n, v.x, v.y, v.z); }
 void Program::set4f(const std::string& n, float x, float y, float z, float w) { int l = uniform(n); if (l >= 0) pfnUniform4f(l, x, y, z, w); }

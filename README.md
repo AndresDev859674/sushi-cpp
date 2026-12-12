@@ -148,7 +148,16 @@ choose faithful GLSL120 backports.
 `src/shader_header.*`, `src/path.*`, `src/settings.*`); all little-endian.
 
 - `Sushi.ati`: ordinary ZIP (stored + deflate), case-insensitive names, either
-  slash. Locates `Scenes/{scene}.ati`, `Objects/*.so2`, `Objects/*.sa2`,
+  slash. Files are decompressed **on demand** and the archive is released after
+  loading, instead of keeping every file decompressed for the whole run; on
+  Linux the ZIP is mapped read-only and used pages are dropped after each file.
+  Measured peak RSS (Mesa llvmpipe-class software GL): Double Cross
+  **~345 MB** (was ~581 MB), Toy Shop **~180 MB** (was ~327 MB), Pipe Dream
+  **~233 MB**; rendered output of the memory changes was byte-identical on the
+  tested frames when separated from the independent skinning correction.
+  Scene geometry and scene textures are uploaded once and their CPU copies
+  dropped; `Objects/*.so2` mesh data is moved, not copied. Locates
+  `Scenes/{scene}.ati`, `Objects/*.so2`, `Objects/*.sa2`,
   `Objects/*.ini`, `FlyPaths/*.pth`, `Scripts/*`, `Shaders/*`, `Sushi2.ini`,
   `Globals.ati`. (xz-packed PDPACK1 repacks are not read.)
 - **Versioned chunks.** `SOL RUN00 v00.02.01`; Material **v18**
@@ -201,6 +210,15 @@ Parachute tested frames. Original additive `Weighted`, `weighted_shape`,
 `strongest shapes`, `MorphWeight`, `SOLMorphWeightsADB`, `Morph` shader
 blending, `morphlerp0/1`, multi-stream shape selection + original per-chapter
 scope are not implemented.
+- **Mirrors + reflections.** Scene `Mirror` records are parsed (`plane`, 16-float
+  reflection matrix, three visibility sets). The floor mirror (number 1) is
+  rendered each frame into a 512x384 `cReflection`-sized color+depth target with
+  the mirrored view matrix; `rFloor`/`rTable` shaders sample it with
+  screen-projected coordinates, a bump-perturbed normal and
+  `SiComputeFresnelApprox`. The reflected target is verified nonblack. Script
+  render-target switching between floor/table/window reflections and their
+  multipass blends is not implemented; mirror surfaces are not spliced into the
+  main transparent list yet.
 - **Textures.** Sushi embedded formats `L8`, `Argb8`, `Xrgb8`, `Dxt1`, `Dxt5`,
   `Abgr16`, `V16u16`, `A2r10g10b10`, `S8888` (toy-shop), `Ati2n`, `Ati1n`,
   unknown/empty alias records, per-face mip chains; **S3TC/DXT**: `Dxt1`
@@ -224,7 +242,7 @@ scope are not implemented.
   `cDiffuseColor`, `cSpecularColor`, `fShininess`, `fOpacity`, `cEmissive...`
   params; opaque + transparent passes (sorted); **skeletal animation**: up to
   100 bone palette, 4 weights/indices, per-draw `slots` (command op1),
-  `palette = pose(t) * inverse(pose(0))`, `SiSkinning` formula; `CASTS` /
+  `palette = pose(t)` (original bone matrix, no inverse bind pose), `SiSkinning` formula; `CASTS` /
   `RECEIVES` / `TRANSPARENT` / `HIDDEN`; scene lights read (position,
   direction, color, intensity, spot, range; strongest key + fills); ambient;
   diffuse + specular; instance time; `Clip::visible`; `Geometry`, `SceneDraw`,
@@ -296,7 +314,7 @@ Not implemented vs upstream: original HLSL multi-pass shader recompilation and
 shader-parameter blocks; Lua `.sds` frame scripting (`Sushi2.ini` picks scene
 set + fly path; rendering is scene + objects + cube); full multipass
 targets/bloom/depth-of-field/glow; shadow map quality; scene-local
-post-processing; scene mirrors; scene `Lights(...)` per-part switching; `FastRT`
+post-processing; full script-driven per-mirror reflection targets; scene `Lights(...)` per-part switching; `FastRT`
 light textures; light *animation* sampling; object-ambient lighting details;
 remaining original additive morph shape weights (`Weights`, `weighted_shape`,
 strongest shapes, `MorphWeight`, `SOLMorphWeightsADB`, `Morph` shader
@@ -306,7 +324,7 @@ texture formats rendering (half float, snorm, 10-bit, PCA `S8888` are *loaded*;
 rendered as converted RGBA8); external `.so2` `.sa2` in `morphMeshes`; chapter
 `jumps`; overlays
 beyond `Logo2.tga` (chip logo / font); scene-specific render
-scripts per chapter part; `Lights()`; `DrawReflections`; `DrawQuad`;
+scripts per chapter part; `Lights()`; full multipass `DrawReflections`; `DrawQuad`;
 scene `Globals.ati` pictures. `renderCube()` convenience delegates to `render`
 with a cube `DrawCall`. Rendering picks sensible renderable streams when a
 mesh's multi-stream map can't be reproduced. Simplified lightmap + bump use

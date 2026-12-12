@@ -163,16 +163,16 @@ void sceneBounds(sushi::Archive& arc, const std::string& sceneName, glm::vec3& c
     // sample raw floats for sane framing. Fall back to defaults.
     center = glm::vec3(0.0f);
     radius = 500.0f;
-    const std::vector<uint8_t>* data = arc.get("Scenes/" + sceneName + ".ati");
-    if (!data || data->size() < 0x100) return;
+    std::vector<uint8_t> data;
+    if (!arc.read("Scenes/" + sceneName + ".ati", data) || data.size() < 0x100) return;
     // just scan for plausible float triples in a window; rough heuristic
-    size_t n = std::min<size_t>(data->size(), 1 << 20);
+    size_t n = std::min<size_t>(data.size(), 1 << 20);
     std::vector<float> xs, ys, zs;
     for (size_t i = 0; i + 12 < n; i += 12) {
         float x, y, z;
-        std::memcpy(&x, data->data() + i, 4);
-        std::memcpy(&y, data->data() + i + 4, 4);
-        std::memcpy(&z, data->data() + i + 8, 4);
+        std::memcpy(&x, data.data() + i, 4);
+        std::memcpy(&y, data.data() + i + 4, 4);
+        std::memcpy(&z, data.data() + i + 8, 4);
         if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
         if (std::fabs(x) > 1e5f || std::fabs(y) > 1e5f || std::fabs(z) > 1e5f) continue;
         if (std::fabs(x) < 1e-4f && std::fabs(y) < 1e-4f && std::fabs(z) < 1e-4f) continue;
@@ -429,14 +429,15 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "Loading %s\n", atiPath.c_str());
 
     sushi::Archive arc;
-    try { arc.open(sushi::readFileBytes(atiPath)); }
+    try { arc.openFile(atiPath); }
     catch (const std::exception& e) { std::fprintf(stderr, "archive: %s\n", e.what()); return 1; }
     std::fprintf(stderr, "archive: %zu files\n", arc.size());
 
     sushi::Settings settings;
     bool haveSettings = false;
-    if (const std::vector<uint8_t>* ini = arc.get("Sushi2.ini")) {
-        try { settings = sushi::parseSettings(std::string(ini->begin(), ini->end())); haveSettings = true; }
+    std::vector<uint8_t> ini;
+    if (arc.read("Sushi2.ini", ini)) {
+        try { settings = sushi::parseSettings(std::string(ini.begin(), ini.end())); haveSettings = true; }
         catch (const std::exception& e) { std::fprintf(stderr, "Sushi2.ini: %s (using defaults)\n", e.what()); }
     }
     if (!haveSettings) {
@@ -488,9 +489,9 @@ int main(int argc, char** argv) {
         for (const auto& p : c.parts) {
             PartR pr; pr.start = start; pr.call = p.call;
             std::string pathName = p.path.empty() ? "SequenceA.pth" : p.path;
-            const std::vector<uint8_t>* pthData = arc.get("FlyPaths/" + pathName);
-            if (pthData) {
-                try { pr.path = sushi::readPath(std::string(pthData->begin(), pthData->end())); }
+            std::vector<uint8_t> pthData;
+            if (arc.read("FlyPaths/" + pathName, pthData)) {
+                try { pr.path = sushi::readPath(std::string(pthData.begin(), pthData.end())); }
                 catch (const std::exception& e) { std::fprintf(stderr, "path %s: %s\n", pathName.c_str(), e.what()); }
             } else std::fprintf(stderr, "no FlyPaths/%s\n", pathName.c_str());
             if (pr.path.frames.empty()) { sushi::PathFrame f; pr.path.frames.push_back(f); pr.path.step = 1.0f; }
@@ -502,6 +503,9 @@ int main(int argc, char** argv) {
         chapters.push_back(cr);
     }
     if (chapters.empty()) { ChapterR c; c.title = "Chapter 1"; c.duration = 1.0f; chapters.push_back(c); }
+
+    // Everything from the archive is loaded; free the compressed ZIP data.
+    arc.release();
 
     // show
     std::vector<double> durations; std::vector<std::string> titles;

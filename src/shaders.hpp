@@ -119,6 +119,7 @@ uniform sampler2D u_shadow;
 uniform sampler2D u_lightmap;
 uniform sampler2D u_bump;
 uniform samplerCube u_cube;
+uniform sampler2D u_reflection;
 uniform int   u_lightmap_set;
 uniform int   u_bump_set;
 uniform int   u_cube_set;
@@ -141,6 +142,10 @@ uniform float u_shininess;
 uniform int   u_texture_set;
 uniform int   u_shadow_enabled;
 uniform float u_opacity;
+uniform int   u_reflection_set;
+uniform float u_reflection_strength;
+uniform vec3  u_reflection_tint;
+uniform vec2  u_resolution;
 uniform int   u_shader_mode;   // ShaderMode exact backport selector
 
 // Keep in sync with sushi::ShaderMode.
@@ -151,6 +156,13 @@ uniform int   u_shader_mode;   // ShaderMode exact backport selector
 #define SUSHI_SHADER_UNLIT_TEXTURE 4
 #define SUSHI_SHADER_LIGHTMAP_ONLY 5
 #define SUSHI_SHADER_UNLIT_ADD 6
+#define SUSHI_SHADER_LIGHTMAP_BASE 7
+#define SUSHI_SHADER_LIGHTMAP_ILLUMINATE 8
+#define SUSHI_SHADER_LIGHTMAP_ENV 9
+#define SUSHI_SHADER_ENV_GLASS 10
+#define SUSHI_SHADER_COLOR_VERTEX 11
+#define SUSHI_SHADER_FLOOR_REFLECTION 12
+#define SUSHI_SHADER_TABLE_REFLECTION 13
 
 varying vec2 v_texcoord;
 varying vec3 v_normal;
@@ -220,6 +232,76 @@ void main() {
         gl_FragColor = vec4(cLight, u_opacity);
         return;
     }
+    if (u_shader_mode == SUSHI_SHADER_LIGHTMAP_BASE) {
+        // sBaseLightmapDOF / oBaseLightmapSkDOF Normal*: base * lightmap.
+        vec3 cBase = texture2D(u_base, earlyUv).rgb;
+        vec3 cLight = u_lightmap_set == 1 ? texture2D(u_lightmap, earlyUv).rgb : cBase;
+        gl_FragColor = vec4(cBase * cLight, 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_LIGHTMAP_ILLUMINATE) {
+        // sBaseLightmapIlluminateDOF NormalFastRT0:
+        // illuminate(fc, bc) = bc * lerp(2*fc, 1, dot(0.3,0.59,0.11; fc)).
+        vec3 cBase = texture2D(u_base, earlyUv).rgb;
+        vec3 fc = u_lightmap_set == 1 ? texture2D(u_lightmap, earlyUv).rgb : cBase;
+        float fa = dot(vec3(0.3, 0.59, 0.11), fc);
+        gl_FragColor = vec4(cBase * mix(2.0 * fc, vec3(1.0), fa), 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_LIGHTMAP_ENV) {
+        // sBaseLightmapMetalDOF NormalFastRT0: cLight + lerp(0.5, 1, specular) * cEnv.
+        // Specular from the strand lighting is not ported; use the low 0.5 end.
+        vec3 cLight = u_lightmap_set == 1 ? texture2D(u_lightmap, earlyUv).rgb : texture2D(u_base, earlyUv).rgb;
+        vec3 n = normalize(v_normal);
+        vec3 viewDir = normalize(u_camera_pos - v_world_pos);
+        vec3 refl = normalize(2.0 * dot(viewDir, n) * n - viewDir);
+        vec3 env = u_cube_set == 1 ? textureCube(u_cube, refl).rgb : vec3(0.0);
+        gl_FragColor = vec4(cLight + 0.5 * env, 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_ENV_GLASS) {
+        // sChandelierGlass Normal*: incandescent + 2*fresnel*cEnv; a=0.5*incandescent.a.
+        vec4 incandescent = texture2D(u_base, earlyUv);
+        vec3 n = normalize(v_normal);
+        vec3 viewDir = normalize(u_camera_pos - v_world_pos);
+        vec3 refl = normalize(2.0 * dot(viewDir, n) * n - viewDir);
+        vec3 env = u_cube_set == 1 ? textureCube(u_cube, refl).rgb : vec3(0.0);
+        float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndv, 4.0) * 0.95 + 0.05;
+        gl_FragColor = vec4(incandescent.rgb + 2.0 * fresnel * env, 0.5 * incandescent.a);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_COLOR_VERTEX) {
+        // sColorDOF NormalFastRT0: o.rgb = baseColor (COLOR1). Only COLOR0 is
+        // carried today, so this is the closest available interpolated color.
+        gl_FragColor = vec4(v_color.rgb, 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_FLOOR_REFLECTION || u_shader_mode == SUSHI_SHADER_TABLE_REFLECTION) {
+        // Rhino/rFloor.ssh / rTable.ssh Normal*:
+        // lightmap diffuse + Fresnel-weighted projected `tReflection`.
+        // Multi-UV bump coordinates + rendered tLuminosity are not yet available;
+        // use base UV and the available reflection target.
+        vec3 cLight = texture2D(u_base, earlyUv).rgb;
+        vec3 cBump = texture2D(u_bump, earlyUv).xyz;
+        vec3 tn = normalize(vec3(cBump.xy * 2.0 - 1.0, sqrt(max(0.0, 1.0 - dot(cBump.xy * 2.0 - 1.0, cBump.xy * 2.0 - 1.0)))));
+        vec3 n = normalize(v_normal);
+        vec3 T = length(v_tangent) > 0.0001 ? normalize(v_tangent) : vec3(1.0, 0.0, 0.0);
+        vec3 B = length(v_binormal) > 0.0001 ? normalize(v_binormal) : vec3(0.0, 1.0, 0.0);
+        n = normalize(T * tn.x + B * tn.y + n * tn.z);
+        vec3 viewDir = normalize(u_camera_pos - v_world_pos);
+        float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+        float fresnel = sqrt(pow(1.0 - ndv, 4.0) * 0.95 + 0.05);
+        vec2 proj = gl_FragCoord.xy / max(u_resolution, vec2(1.0));
+        proj.y = 1.0 - proj.y;
+        proj += n.xy * u_reflection_strength;
+        vec3 cReflect = u_reflection_set == 1 ? texture2D(u_reflection, proj).rgb : vec3(0.0);
+        vec3 specular = cReflect * fresnel;
+        vec3 rgb = cLight + specular;
+        if (u_shader_mode == SUSHI_SHADER_TABLE_REFLECTION) rgb += u_reflection_tint;
+        gl_FragColor = vec4(rgb, 1.0);
+        return;
+    }
     if (u_shader_mode == SUSHI_SHADER_UNLIT_ADD) {
         // sLightRod.ssh NormalFastRT0: `o.rgb = incandescent + cBase`.
         vec3 incandescent = texture2D(u_base, earlyUv).rgb;
@@ -230,8 +312,7 @@ void main() {
     vec3 n = normalize(v_normal);
     if (u_bump_set == 1) {
         // tangent-space normal map (`SiComputeNormalATI2N`-style), V flip for OpenGL
-        vec2 buv = vec2(v_texcoord.x, 1.0 - v_texcoord.y);
-        vec2 bxy = texture2D(u_bump, buv).xy * 2.0 - 1.0;
+        vec2 bxy = texture2D(u_bump, earlyUv).xy * 2.0 - 1.0;
         float bz = sqrt(max(0.0, 1.0 - dot(bxy, bxy)));
         float bscale = u_bump_scale;
         vec3 tn;
@@ -292,8 +373,7 @@ void main() {
         lit += env * u_specular_color;   // simplified environment reflection; shader-specific Fresnel omitted
     }
     if (u_lightmap_set == 1) {
-        vec2 lm_uv = vec2(v_texcoord.x, 1.0 - v_texcoord.y);
-        vec3 lm = texture2D(u_lightmap, lm_uv).rgb;
+        vec3 lm = texture2D(u_lightmap, earlyUv).rgb;
         lit += lm;   // baked lightmap contribution in simplified renderer
     }
     gl_FragColor = vec4(base * lit + u_emissive, alpha);
