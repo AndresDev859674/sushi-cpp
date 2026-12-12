@@ -603,8 +603,12 @@ attribute float a_texframe;
 
 uniform mat4 u_view;
 uniform mat4 u_projection;
+uniform vec2 u_tile;
+uniform int  u_mode;
 
 varying vec2 v_uv;
+varying vec4 v_uv2;
+varying float v_tex_lerp;
 varying vec4 v_color;
 varying float v_texframe;
 
@@ -615,6 +619,20 @@ void main() {
     v_uv = a_texcoord;
     v_color = a_color;
     v_texframe = a_texframe;
+    if (u_mode == 1) {
+        // pBBTexAnimTranslucent computeTexCoords
+        float animFrame = a_texframe * (u_tile.x * u_tile.y - 1.0);
+        vec2 frameInt = vec2(floor(animFrame));
+        frameInt.y = frameInt.x + 1.0;
+        v_tex_lerp = fract(animFrame);
+        vec4 tc;
+        tc.xz = mod(frameInt, u_tile.xx);
+        tc.yw = frameInt / u_tile.xx;
+        v_uv2 = floor(tc + a_texcoord.xyxy) / u_tile.xyxy;
+    } else {
+        v_uv2 = vec4(a_texcoord, a_texcoord);
+        v_tex_lerp = 0.0;
+    }
 }
 )GLSL";
 
@@ -625,12 +643,24 @@ uniform sampler2D u_mask;
 uniform vec2 u_tile;
 uniform int  u_color_set;
 uniform int  u_mask_set;
+uniform int  u_mode;
 
 varying vec2 v_uv;
+varying vec4 v_uv2;
+varying float v_tex_lerp;
 varying vec4 v_color;
 varying float v_texframe;
 
 void main() {
+    if (u_mode == 1) {
+        // pBBTexAnimTranslucent: color * lerp(two animation frames), tone mapped.
+        vec4 c0 = texture2D(u_color, v_uv2.xy);
+        vec4 c1 = texture2D(u_color, v_uv2.zw);
+        vec4 cColor = v_color * mix(c0, c1, v_tex_lerp);
+        gl_FragColor = vec4(cColor.rgb * 0.25, cColor.a);
+        if (gl_FragColor.a < 0.004) discard;
+        return;
+    }
     vec2 uv = v_uv;
     if (u_color_set == 1 || u_mask_set == 1) {
         float frame = floor(v_texframe + 0.5);

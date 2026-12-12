@@ -1090,6 +1090,7 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
                     particles::ShaderKind kind = particles::shaderKindForName(inst.shader);
                     inst.splash = kind == particles::ShaderKind::Splash || kind == particles::ShaderKind::SplashAdditive;
                     inst.droplets = kind == particles::ShaderKind::Droplets;
+                    inst.texAnim = lower(inst.shader).find("pbbtexanimtranslucent") != std::string::npos;
                     inst.additive = kind == particles::ShaderKind::SplashAdditive;
                 }
                 int bestColor = -1, bestMask = -1;
@@ -1642,6 +1643,7 @@ void SushiEngine::renderParticles(float time, const glm::mat4& view, const glm::
         } else {
             particleProgram_.use();
             particleProgram_.set2f("u_tile", inst.system->tile.x, inst.system->tile.y);
+            particleProgram_.set1i("u_mode", inst.texAnim ? 1 : 0);
             if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, inst.colorTexture ? inst.colorTexture : blankTexture_);
             particleProgram_.set1i("u_color_set", inst.colorTexture ? 1 : 0);

@@ -200,6 +200,7 @@ private:
         std::string shader;
         bool splash = false;       // pBBVerticalSplashLit_* uses the faithful splash program
         bool droplets = false;     // pBBDropletsBumpSpecEnvMap
+        bool texAnim = false;      // pBBTexAnimTranslucent
         bool additive = false;
         GLuint colorTexture = 0;   // DXT/ARGB color (e.g. tLightMap)
         GLuint maskTexture = 0;    // ATI1N/L8 mask (e.g. tBase, tOpacity)

@@ -20,6 +20,29 @@ with ATI Ruby / Double Cross v1.4. The original Rust + wgpu implementations and
 `.wgsl` shaders are reference material, not runtime dependencies; this project's
 scene shaders are embedded **GLSL `#version 120`**.
 
+<table align="center">
+  <tr>
+    <td align="center">
+      <strong>Double Cross</strong><br>
+      <img src="repo/screenshots/1-double-cross.png" width="300">
+    </td>
+    <td align="center">
+      <strong>ToyShop</strong><br>
+      <img src="repo/screenshots/1-toyshop.png" width="300">
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <strong>PipeDream</strong><br>
+      <img src="repo/screenshots/1-pipedream.png" width="300">
+    </td>
+      <td align="center">
+      <strong>Cube Test</strong><br>
+      <img src="repo/screenshots/1-cube.png" width="300">
+    </td>
+  </tr>
+</table>
+
 ## Production build
 
 ```sh
@@ -229,10 +252,10 @@ coordinate, object-ambient light vectors and back-lighting specular, and the
 original tone-mapped output. `pBBDropletsBumpSpecEnvMap` uses its original
 `tOpacity` alpha, `ATI2N` bump basis, cube reflection/refraction,
 `SiComputeFresnelApprox` and edge terms. `ATI2N` is never treated as base
-color. **Still simplified:** `pBBTexAnimTranslucent`, `pPSSeedRipples`,
-`pExplosionSmoke` and other shaders not yet translated fall back to one
-billboard shader; original particle render targets/composites are still not
-reproduced.
+color. `pBBTexAnimTranslucent` uses its original two-frame texture animation and tone
+map. **Still simplified:** `pPSSeedRipples`, `pExplosionSmoke` and other
+shaders not yet translated fall back to one billboard shader; original
+particle render targets/composites are still not reproduced.
 
 **Loading screen (optional, `-Dloading_screen=true`).** `src/loading.*` draws an original-style startup screen
 before the demo begins: near-black background, "ATI DEMO SUITE" / "ATI SUSHI
