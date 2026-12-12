@@ -222,12 +222,17 @@ Cylinder, Torus, Plane), `Transform` (including `.sa2` animation),
 `MaxParticles`, `WarmUp`, `Sort`, `Start`/`End` are simulated at the original
 fixed `1/60` s step with the original repeatable RNG. `PG_Global` lines create
 the systems, upload their textures, and draw billboards after scene/objects.
-**Simplified:** the original `pBB*` pixel shaders (lighting, bump, opacity,
-environment, splatter) are replaced by one billboard shader that samples a 2D
-color texture (e.g. `tLightMap`) and an `ATI1N`/`L8` mask texture (e.g.
-`tBase`, `tOpacity`) separately, using mask red as alpha and `Ps*` corner
-coordinates, color, size and texture frame. `ATI2N` bump maps are not used as
-base color. Original particle render targets/composites are not reproduced.
+**Shader translation:** `pBBVerticalSplashLit_ObjAmb` / `_Additive` now use a
+GLSL120 translation of their original HLSL: animated two-frame `tBase` mask
+lerp, per-particle aspect/rotation flips, world-space overhead lightmap
+coordinate, object-ambient light vectors and back-lighting specular, and the
+original tone-mapped output. `pBBDropletsBumpSpecEnvMap` uses its original
+`tOpacity` alpha, `ATI2N` bump basis, cube reflection/refraction,
+`SiComputeFresnelApprox` and edge terms. `ATI2N` is never treated as base
+color. **Still simplified:** `pBBTexAnimTranslucent`, `pPSSeedRipples`,
+`pExplosionSmoke` and other shaders not yet translated fall back to one
+billboard shader; original particle render targets/composites are still not
+reproduced.
 
 **Loading screen (optional, `-Dloading_screen=true`).** `src/loading.*` draws an original-style startup screen
 before the demo begins: near-black background, "ATI DEMO SUITE" / "ATI SUSHI

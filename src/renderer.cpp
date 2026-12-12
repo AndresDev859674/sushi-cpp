@@ -601,6 +601,8 @@ bool SushiEngine::init(int maxBones_) {
 
     if (!sceneProgram_.build(shaders::sceneVertex(maxBones), shaders::kSceneFragment, "sushi-scene")) return false;
     if (!particleProgram_.build(shaders::kParticleVertex, shaders::kParticleFragment, "sushi-particles")) return false;
+    if (!splashProgram_.build(shaders::kSplashParticleVertex, shaders::kSplashParticleFragment, "sushi-splash-particles")) return false;
+    if (!dropletsProgram_.build(shaders::kDropletParticleVertex, shaders::kDropletParticleFragment, "sushi-droplet-particles")) return false;
     if (!shadowProgram_.build(shaders::shadowVertex(maxBones), shaders::kShadowFragment, "sushi-shadow")) return false;
     if (!presentProgram_.build(shaders::kPresentVertex, shaders::kPresentFragment, "sushi-present")) return false;
     if (!bloomBrightProgram_.build(shaders::kPresentVertex, shaders::kBloomBrightFragment, "sushi-bloom-bright")) return false;
@@ -630,6 +632,15 @@ bool SushiEngine::init(int maxBones_) {
         checkerTexture_ = t->id();
         ownedTextures_.push_back(std::move(t));
     }
+    {  // blank white cube map
+        auto t = std::make_unique<gl::Texture>();
+        std::vector<uint8_t> white(4, 255);
+        std::vector<std::vector<uint8_t>> faces(6, white);
+        t->uploadCubeLevels(1, 1, faces);
+        blankCubeTexture_ = t->id();
+        cubeTextureIds_.insert(blankCubeTexture_);
+        ownedTextures_.push_back(std::move(t));
+    }
     ensureQuad();
     return true;
 }
@@ -637,6 +648,8 @@ bool SushiEngine::init(int maxBones_) {
 void SushiEngine::shutdown() {
     sceneProgram_ = gl::Program();
     particleProgram_ = gl::Program();
+    splashProgram_ = gl::Program();
+    dropletsProgram_ = gl::Program();
     shadowProgram_ = gl::Program();
     presentProgram_ = gl::Program();
     bloomBrightProgram_ = gl::Program();
@@ -1073,6 +1086,12 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
                 inst.system = std::make_unique<particles::System>(source, start, end, seed, lookup);
                 const particles::Node* shaderNode = source.text.child("Shader");
                 if (shaderNode && shaderNode->words.size() > 1) inst.shader = shaderNode->words[1];
+                {
+                    particles::ShaderKind kind = particles::shaderKindForName(inst.shader);
+                    inst.splash = kind == particles::ShaderKind::Splash || kind == particles::ShaderKind::SplashAdditive;
+                    inst.droplets = kind == particles::ShaderKind::Droplets;
+                    inst.additive = kind == particles::ShaderKind::SplashAdditive;
+                }
                 int bestColor = -1, bestMask = -1;
                 for (size_t ti = 0; ti < source.textures.size() && ti < source.header.textures.size(); ++ti) {
                     GLuint id = 0;
@@ -1082,7 +1101,9 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
                     TexFormat fmt = source.textures[ti].format();
                     bool mask = fmt == TexFormat::L8 || fmt == TexFormat::Ati1n;
                     bool color = !mask && fmt != TexFormat::Ati2n && !source.textures[ti].isCube();
-                    if (mask) {
+                    if (fmt == TexFormat::Ati2n) inst.bumpTexture = id;
+                    else if (source.textures[ti].isCube()) inst.envTexture = id;
+                    else if (mask) {
                         int score = slot == "tbase" ? 3 : slot == "topacity" ? 2 : 1;
                         if (score > bestMask) { bestMask = score; inst.maskTexture = id; }
                     } else if (color) {
@@ -1505,20 +1526,65 @@ struct ParticleVertex {
     float color[4];
     float size;
     float texframe;
+    float velocity[3];
 };
 }  // namespace
 
 void SushiEngine::renderParticles(float time, const glm::mat4& view, const glm::mat4& projection) {
     if (particleSets_.empty()) return;
+    const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
+
     particleProgram_.use();
     particleProgram_.setMat4("u_view", view);
     particleProgram_.setMat4("u_projection", projection);
-    particleProgram_.set1i("u_base", 0);
+    particleProgram_.set1i("u_color", 0);
+    particleProgram_.set1i("u_mask", 1);
+
+    splashProgram_.use();
+    splashProgram_.setMat4("u_view", view);
+    splashProgram_.setMat4("u_projection", projection);
+    splashProgram_.set3f("u_cam_pos", eye);
+    splashProgram_.set1i("u_base", 0);
+    splashProgram_.set1i("u_lightmap", 1);
+    splashProgram_.set3f("u_ambient_light", glm::vec3(0.3f));
+    splashProgram_.set1f("u_back_strength", 0.10f);
+    splashProgram_.set1f("u_back_exp", 100.0f);
+    splashProgram_.set1f("u_lightmap_strength", 0.50f);
+    splashProgram_.set1f("u_lightning_strength", 1.0f);
+    int ambCount = 0;
+    if (sceneLoaded_) {
+        for (const Light& light : scene_.lights) {
+            if (ambCount >= 3 || light.raw.size() < 0x1c5 || light.raw[0x2a] != 1) continue;
+            SceneLightInfo info = lightAt(light);
+            splashProgram_.set4f(("u_amb_pos[" + std::to_string(ambCount) + "]").c_str(), info.position.x, info.position.y, info.position.z, 1.0f);
+            glm::vec3 c = info.color * info.intensity * 0.5f;
+            splashProgram_.set4f(("u_amb_color[" + std::to_string(ambCount) + "]").c_str(), c.x, c.y, c.z, 0.0f);
+            splashProgram_.set4f(("u_amb_dir[" + std::to_string(ambCount) + "]").c_str(), info.direction.x, info.direction.y, info.direction.z, 0.0f);
+            splashProgram_.set4f(("u_amb_cone[" + std::to_string(ambCount) + "]").c_str(),
+                                 std::cos(glm::radians(info.cone * 0.5f)), std::cos(glm::radians(info.inner * 0.5f)), 1.0f, 0.0f);
+            ++ambCount;
+        }
+    }
+    splashProgram_.set1i("u_amb_count", ambCount);
+
+    dropletsProgram_.use();
+    dropletsProgram_.setMat4("u_view", view);
+    dropletsProgram_.setMat4("u_projection", projection);
+    dropletsProgram_.set3f("u_cam_pos", eye);
+    dropletsProgram_.set1i("u_mask", 0);
+    dropletsProgram_.set1i("u_bump", 1);
+    dropletsProgram_.set1i("u_env", 2);
+    dropletsProgram_.set1f("u_bump_scale", 1.0f);
+    dropletsProgram_.set1f("u_edge_strength", 0.9f);
+    dropletsProgram_.set1f("u_edge_bias", 0.2f);
+    dropletsProgram_.set1f("u_reflection_scale", 0.25f);
+    dropletsProgram_.set1f("u_refraction_scale", 0.75f);
+    dropletsProgram_.set1f("u_air_ir", 1.003f);
+    dropletsProgram_.set1f("u_water_ir", 1.33f);
+
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
     glDisable(GL_CULL_FACE);
-    const glm::vec3 eye = glm::vec3(glm::inverse(view)[3]);
     for (ParticleInstance& inst : particleSets_) {
         if (!inst.system || !inst.system->go(time)) continue;
         std::vector<particles::Particle>& list = inst.system->particles;
@@ -1545,6 +1611,7 @@ void SushiEngine::renderParticles(float time, const glm::mat4& view, const glm::
                 v.color[0] = p.color.r; v.color[1] = p.color.g; v.color[2] = p.color.b; v.color[3] = p.color.a;
                 v.size = p.size;
                 v.texframe = p.texFrame;
+                v.velocity[0] = p.velocity.x; v.velocity[1] = p.velocity.y; v.velocity[2] = p.velocity.z;
                 verts.push_back(v);
             }
             uint32_t first = uint32_t(i * 4);
@@ -1552,22 +1619,42 @@ void SushiEngine::renderParticles(float time, const glm::mat4& view, const glm::
         }
         if (!inst.mesh) inst.mesh = std::make_unique<gl::Mesh>();
         inst.mesh->uploadRaw(verts.data(), verts.size() * sizeof(ParticleVertex), inst.indices.data(), inst.indices.size(),
-                             sizeof(ParticleVertex), {{0, 3}, {2, 2}, {5, 4}, {8, 1}, {9, 1}});
-        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
-        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, inst.colorTexture ? inst.colorTexture : blankTexture_);
-        particleProgram_.set1i("u_color_set", inst.colorTexture ? 1 : 0);
-        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, inst.maskTexture ? inst.maskTexture : blankTexture_);
-        particleProgram_.set1i("u_mask_set", inst.maskTexture ? 1 : 0);
-        if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
-        particleProgram_.set2f("u_tile", inst.system->tile.x, inst.system->tile.y);
+                             sizeof(ParticleVertex), {{0, 3}, {2, 2}, {5, 4}, {8, 1}, {9, 1}, {6, 3}});
+        glBlendFunc(GL_SRC_ALPHA, inst.additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+        if (inst.splash) {
+            splashProgram_.use();
+            splashProgram_.set4f("u_tex_tile", inst.system->tile.x, inst.system->tile.y, 1.0f, 1.0f);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, inst.maskTexture ? inst.maskTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, inst.colorTexture ? inst.colorTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+        } else if (inst.droplets) {
+            dropletsProgram_.use();
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, inst.maskTexture ? inst.maskTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, inst.bumpTexture ? inst.bumpTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, inst.envTexture ? inst.envTexture : blankCubeTexture_);
+            dropletsProgram_.set1i("u_env_set", inst.envTexture ? 1 : 0);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+        } else {
+            particleProgram_.use();
+            particleProgram_.set2f("u_tile", inst.system->tile.x, inst.system->tile.y);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, inst.colorTexture ? inst.colorTexture : blankTexture_);
+            particleProgram_.set1i("u_color_set", inst.colorTexture ? 1 : 0);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, inst.maskTexture ? inst.maskTexture : blankTexture_);
+            particleProgram_.set1i("u_mask_set", inst.maskTexture ? 1 : 0);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
+        }
         inst.mesh->drawAll();
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 }
-
 // ---------------- full render ----------------
 
 void SushiEngine::render(const Camera& camera, float time, int width, int height, const std::vector<DrawCall>& extraCalls) {

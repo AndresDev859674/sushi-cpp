@@ -40,6 +40,10 @@ struct Source {
 
 std::vector<Source> readParticles(const std::vector<uint8_t>& data);
 
+// Which particle program a system's shader needs.
+enum class ShaderKind { Billboard, Splash, SplashAdditive, Droplets };
+ShaderKind shaderKindForName(const std::string& shaderName);
+
 struct Particle {
     glm::vec3 position{0.0f};
     glm::vec3 velocity{0.0f};

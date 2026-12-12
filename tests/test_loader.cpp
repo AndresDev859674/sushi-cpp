@@ -183,6 +183,10 @@ void testShaderModes() {
     CHECK(shaderModeForName("ToyShop/oLampGlass.ssh") == ShaderMode::EnvGlass, "lamp glass env mode");
     CHECK(shaderModeForName("Rhino/rTable.ssh") == ShaderMode::TableReflection, "rTable reflection mode");
     CHECK(shaderModeForName("Unknown.ssh") == ShaderMode::Generic, "unknown shader falls back");
+    CHECK(particles::shaderKindForName("ToyShop/pBBVerticalSplashLit_ObjAmb.ssh") == particles::ShaderKind::Splash, "splash particle program");
+    CHECK(particles::shaderKindForName("ToyShop/pBBVerticalSplashLit_Additive.ssh") == particles::ShaderKind::SplashAdditive, "additive splash program");
+    CHECK(particles::shaderKindForName("ToyShop/pBBDropletsBumpSpecEnvMap.ssh") == particles::ShaderKind::Droplets, "droplet particle program");
+    CHECK(particles::shaderKindForName("ToyShop/pBBTexAnimTranslucent.ssh") == particles::ShaderKind::Billboard, "other particle shader fallback");
 }
 
 int main() {

@@ -198,8 +198,13 @@ private:
     struct ParticleInstance {
         std::unique_ptr<particles::System> system;
         std::string shader;
+        bool splash = false;       // pBBVerticalSplashLit_* uses the faithful splash program
+        bool droplets = false;     // pBBDropletsBumpSpecEnvMap
+        bool additive = false;
         GLuint colorTexture = 0;   // DXT/ARGB color (e.g. tLightMap)
         GLuint maskTexture = 0;    // ATI1N/L8 mask (e.g. tBase, tOpacity)
+        GLuint bumpTexture = 0;    // ATI2N bump
+        GLuint envTexture = 0;     // cube environment
         glm::vec2 tile{1.0f, 1.0f};
         std::unique_ptr<gl::Mesh> mesh;
         std::vector<uint32_t> indices;
@@ -213,9 +218,12 @@ private:
     std::unordered_set<GLuint> cubeTextureIds_;
     GLuint blankTexture_ = 0;
     GLuint checkerTexture_ = 0;
+    GLuint blankCubeTexture_ = 0;
 
     gl::Program sceneProgram_;
     gl::Program particleProgram_;
+    gl::Program splashProgram_;
+    gl::Program dropletsProgram_;
     gl::Program shadowProgram_;
     gl::Program presentProgram_;
     gl::Program bloomBrightProgram_;

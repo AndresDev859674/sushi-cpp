@@ -384,6 +384,15 @@ std::vector<Source> readParticles(const std::vector<uint8_t>& data) {
     return systems;
 }
 
+ShaderKind shaderKindForName(const std::string& shaderName) {
+    std::string n = shaderName;
+    for (char& c : n) c = char(std::tolower(uint8_t(c)));
+    if (n.find("pbbverticalsplashlit_") != std::string::npos)
+        return n.find("_additive.ssh") != std::string::npos ? ShaderKind::SplashAdditive : ShaderKind::Splash;
+    if (n.find("pbbdroplets") != std::string::npos) return ShaderKind::Droplets;
+    return ShaderKind::Billboard;
+}
+
 // ---------------- simulation ----------------
 
 struct System::Impl {

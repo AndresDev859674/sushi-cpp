@@ -211,6 +211,7 @@ bool Program::build(const std::string& vsSource, const std::string& fsSource, co
         pfnBindAttribLocation(prog, kAttrBinormal, "a_binormal");
         pfnBindAttribLocation(prog, 8, "a_size");
         pfnBindAttribLocation(prog, 9, "a_texframe");
+        pfnBindAttribLocation(prog, 6, "a_velocity");
         // fullscreen quad / overlay attributes (separate programs)
         if (vsSource.find("a_pos") != std::string::npos) pfnBindAttribLocation(prog, 0, "a_pos");
         if (vsSource.find("a_uv") != std::string::npos) pfnBindAttribLocation(prog, 1, "a_uv");
