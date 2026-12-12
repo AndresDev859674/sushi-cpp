@@ -3,3 +3,5 @@ build-*/
 data/
 *.o
 *.ppm
+__pycache__/
+*.py[cod]

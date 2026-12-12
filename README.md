@@ -122,11 +122,11 @@ Original files (not redistributable, download your own): `Sushi.ati`,
 Double Cross v1.4 install; `Logo2.tga`/`Audio/` are read beside it).
 
 Automated retrieval (Wayback Machine snapshot of ATI-Demo-DoubleCross-v1.4.exe;
-needs `curl`, `7z`, `mktemp`):
+needs Python 3 and `7z`):
 
 ```sh
-sh scripts/download-double-cross.sh            # into data/double-cross/
-sh scripts/download-double-cross.sh my-assets  # into my-assets/
+python3 scripts/download-double-cross.py            # into data/double-cross/
+python3 scripts/download-double-cross.py my-assets  # into my-assets/
 ```
 
 ```sh
@@ -141,24 +141,39 @@ sh scripts/download-double-cross.sh my-assets  # into my-assets/
 `SUSHI_ATI=... SUSHI_SOUNDTRACK=AnimusicIntro.mp3`.
 
 Automated retrieval + extraction (original ATI-9700-PipeDream-Demo-v1.1.exe;
-`Sushi.ati`, `Audio/AnimusicIntro.mp3`; needs `curl`, `7z`, `mktemp`):
+`Sushi.ati`, `Audio/AnimusicIntro.mp3`; needs Python 3 and `7z`):
 
 ```sh
-sh scripts/download-pipedream.sh            # into data/pipedream/
-sh scripts/download-pipedream.sh my-assets  # into my-assets/
-sushi-cpp pipedream                          # runs data/pipedream if used above
+python3 scripts/download-pipedream.py            # into data/pipedream/
+python3 scripts/download-pipedream.py my-assets  # into my-assets/
+sushi-cpp pipedream                              # runs data/pipedream if used above
 ```
 
 **Toy Shop:** original `Sushi.ati`, `Audio/SceneIntro.wav`; `sushi-cpp toy-shop`.
 
 Automated retrieval + extraction (original ati-demo-toyshop-v1.2.exe; `Sushi.ati`,
-`Audio/SceneIntro.wav`; needs `curl`, `7z`, `mktemp`):
+`Audio/SceneIntro.wav`; needs Python 3 and `7z`):
 
 ```sh
-sh scripts/download-toyshop.sh            # into data/toy-shop/
-sh scripts/download-toyshop.sh my-assets  # into my-assets/
-sushi-cpp toy-shop                         # runs data/toy-shop if used above
+python3 scripts/download-toy-shop.py            # into data/toy-shop/
+python3 scripts/download-toy-shop.py my-assets  # into my-assets/
+sushi-cpp toy-shop                              # runs data/toy-shop if used above
 ```
+
+**Subsurface Scattering:** original `Sushi.ati`, `Audio/SceneIntro.wav`,
+`Audio/SceneLoop.wav`; `sushi-cpp subsurface-scattering`.
+
+Automated retrieval + extraction (original
+ATI-Demo-SubsurfaceScattering-v1.4.exe; needs Python 3 and `7z`):
+
+```sh
+python3 scripts/download-subsurface-scattering.py
+python3 scripts/download-subsurface-scattering.py my-assets
+sushi-cpp subsurface-scattering
+```
+
+All download scripts share `scripts/sushi_download.py`; pass `--installer FILE`,
+or set `LOCAL_INSTALLER` / `SKIP_DOWNLOAD_INSTALLER`, to reuse an installer.
 
 ### Shader inventory
 
@@ -418,7 +433,7 @@ runtime, modified, or required to build.**
 OpenGL2.1 · `src/shaders.hpp` embedded GLSL120 · `src/cube.*` floating cube ·
 `src/audio.*` SDL2_mixer · `src/show.*` chapters/clock · `src/loader.hpp`
 loader umbrella · `src/{reader,archive,mesh,scene,anim,object,texture,...}.*`
-formats · `tests/test_loader.cpp` · `scripts/download-double-cross.sh`.
+formats · `tests/test_loader.cpp` · `scripts/download-*.py`.
 
 ## License
 
