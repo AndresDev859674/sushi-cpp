@@ -191,6 +191,16 @@ choose faithful GLSL120 backports.
   recognized but **not** simulated), `morphMeshes` replace object meshes,
   `moment`. `PG_Global` skipped. Other per-part `Objects(...)`/`Lights(...)`
   scene sets beyond scene 0 not loaded in the simplified player.
+
+**Morph shapes.** Animation-supplied `morphMeshes` render instead of ordinary
+object meshes. `frameKeys`, `frames`, repeat time, `locate`, `tween`, per-vertex
+`pos/normal/tangent/binormal/UV/color` CPU blending between consecutive stored
+shape keys are implemented; **CPU-side simplification**, verified to improve
+original-vs-port output on Double Cross BombProjector / DataProjector /
+Parachute tested frames. Original additive `Weighted`, `weighted_shape`,
+`strongest shapes`, `MorphWeight`, `SOLMorphWeightsADB`, `Morph` shader
+blending, `morphlerp0/1`, multi-stream shape selection + original per-chapter
+scope are not implemented.
 - **Textures.** Sushi embedded formats `L8`, `Argb8`, `Xrgb8`, `Dxt1`, `Dxt5`,
   `Abgr16`, `V16u16`, `A2r10g10b10`, `S8888` (toy-shop), `Ati2n`, `Ati1n`,
   unknown/empty alias records, per-face mip chains; **S3TC/DXT**: `Dxt1`
@@ -288,11 +298,13 @@ set + fly path; rendering is scene + objects + cube); full multipass
 targets/bloom/depth-of-field/glow; shadow map quality; scene-local
 post-processing; scene mirrors; scene `Lights(...)` per-part switching; `FastRT`
 light textures; light *animation* sampling; object-ambient lighting details;
-morph shape weights (`Weights`, `morphMeshes`, `frames[n]` shape blending,
-`SOL*` morph `frame/frames`); particle systems (`.spg`, `PG_Global`); `dec3n`
-GPU widening (implemented on load); extra texture formats rendering (half
-float, snorm, 10-bit, PCA `S8888` are *loaded*; rendered as converted
-RGBA8); external `.so2` `.sa2` in `morphMeshes`; chapter `jumps`; overlays
+remaining original additive morph shape weights (`Weights`, `weighted_shape`,
+strongest shapes, `MorphWeight`, `SOLMorphWeightsADB`, `Morph` shader
+blending, `morphlerp0/1`, multi-stream shape selection); particle systems
+(`.spg`, `PG_Global`); `dec3n` GPU widening (implemented on load); extra
+texture formats rendering (half float, snorm, 10-bit, PCA `S8888` are *loaded*;
+rendered as converted RGBA8); external `.so2` `.sa2` in `morphMeshes`; chapter
+`jumps`; overlays
 beyond `Logo2.tga` (chip logo / font); scene-specific render
 scripts per chapter part; `Lights()`; `DrawReflections`; `DrawQuad`;
 scene `Globals.ati` pictures. `renderCube()` convenience delegates to `render`

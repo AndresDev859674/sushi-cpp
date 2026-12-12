@@ -260,6 +260,25 @@ SceneLightInfo lightAt(const Light& l) {
 
 }  // namespace
 
+
+bool shaderUsesBumpXyScale(const std::string& shaderName) {
+    // Original shaders containing `SiComputeNormalATI2Nxy`, verified across Double Cross + Toy Shop + Pipe Dream.
+    static const char* names[] = {
+        "gtexture.ssh", "oawningoverhangsk.ssh", "oawningtopsk.ssh", "obasebumplightmapnoshadowinglightsk.ssh", "obasebumplightmapsk.ssh",
+        "obasebumpspeccliplightmapsk.ssh", "obasebumpspeclightmapcube2lmsk.ssh", "obasebumpspeclightmapcubeaask.ssh", "obasebumpspeclightmapcubemasksk.ssh",
+        "obasebumpspeclightmapcubenosatsk.ssh", "obasebumpspeclightmapcubesk.ssh", "obasebumpspeclightmapdrpshdnoreflsk.ssh", "obasebumpspeclightmapdrpshdsk.ssh",
+        "obasebumpspeclightmapshadcubesk.ssh", "obasebumpspeclightmapshadowanimsk.ssh", "obasebumpspeclightmapshadrrcubesk.ssh", "obasebumpspeclightmapsk.ssh",
+        "ocarglassnowiperssk.ssh", "ocarglasswiperssk.ssh", "ocarheadtaillightsk.ssh", "ocarpaintsk.ssh", "ocarrimssk.ssh", "ocartiressk.ssh", "oconessk.ssh",
+        "odomemetalarchesskdof.ssh", "odomemetalframeskdof.ssh", "odrybasebumpspeclightmapcubesk.ssh", "ofirehydrantsk.ssh", "olampglassdroplets.ssh",
+        "opipesbasebumpspeclightmapcubesk.ssh", "opombumpglosslightmapcubeshadowreflsk.ssh", "opombumpglosslightmapcubeshadowsk.ssh", "opombumpglosslightmapcubesk.ssh",
+        "oroof.ssh", "oroofledgepuddles.ssh", "oroofpuddle.ssh", "oroofshadow.ssh", "orooftopplexiglass.ssh", "osidewalkcurb.ssh", "osidewalkrefl.ssh",
+        "ostarchromesk.ssh", "ostreetpuddlessk.ssh", "ostreetsk.ssh", "otrafficlight.ssh", "otrafficlightnoblink.ssh", "otrashbagsk.ssh", "otrashcansk.ssh",
+        "otreadtrail.ssh", "owindowenvmapbumpcolorspeclm.ssh", "owindowenvmapbumpcolorspeclmopaque.ssh", "owindowenvmapbumpcolorspecsk.ssh",
+        "pbbdropletsbumpspecenvmap.ssh", "sbaselightmapmetaldof.ssh"
+    };
+    std::string n=lower(baseName(shaderName)); for(const char* want:names)if(n==want)return true; return false;
+}
+
 ShaderMode shaderModeForName(const std::string& shaderName) {
     std::string n = lower(baseName(shaderName));
     if (n == "osolidcolorsk.ssh") return ShaderMode::SolidColor;
@@ -470,6 +489,21 @@ bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::Canon
     return true;
 }
 
+
+
+bool meshStreamToCanonicalFrame(const Mesh& m, size_t vbGlobal, int frame, std::vector<gl::CanonicalVertex>& verts) {
+    if (frame <= 0) return meshStreamToCanonical(m, vbGlobal, verts);
+    if (m.frames.empty() || vbGlobal >= m.frames[0].size()) return false;
+    size_t f = size_t(frame);
+    if (f >= m.frames.size()) return meshStreamToCanonical(m, vbGlobal, verts);
+    Mesh tmp = m;
+    if (!tmp.frames[0].empty() && vbGlobal < tmp.frames[0].size()) {
+        const VertexBuffer& wanted = m.frames[f].size() > vbGlobal ? m.frames[f][vbGlobal] : m.frames[0][vbGlobal];
+        if (wanted.count != 0 && !wanted.data.empty()) tmp.frames[0][vbGlobal] = wanted;
+    }
+    return meshStreamToCanonical(tmp, vbGlobal, verts);
+}
+
 bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
                                  std::vector<gl::CanonicalVertex>& verts, std::vector<uint32_t>& indicesOut) {
     if (streamIdx >= chunk.streams.size()) return false;
@@ -585,6 +619,7 @@ void SushiEngine::shutdown() {
     overlayProgram_ = gl::Program();
     sceneMeshCache_.clear();
     objMeshCache_.clear();
+    morphScratch_.clear();
     ownedTextures_.clear();
     models_.clear();
     instances_.clear();
@@ -935,6 +970,7 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
 
             auto model = std::make_unique<Model>();
             model->name = so;
+            model->morph = ownMorph;
             const std::vector<Mesh>& sourceMeshes = ownMorph ? anim.morphMeshes : obj.meshes;
             model->meshes = sourceMeshes;
 
@@ -1175,6 +1211,7 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             prog.set1i("u_bump_set", call.bumpTexture ? 1 : 0);
             prog.set1i("u_cube_set", call.cubeTexture ? 1 : 0);
             prog.set1f("u_bump_scale", call.bumpScale);
+            prog.set1i("u_bump_xy_scale", call.bumpXyScale ? 1 : 0);
             prog.set3f("u_emissive", call.emissive);
             if (call.fullBright) {   // original `oBaseFullBrightSk`: no lights + `ToneMapHDRColor(cBase*2)` + glow
                 prog.set3f("u_ambient", glm::vec3(1.0f));
@@ -1219,10 +1256,83 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
     }
 }
 
+
+
+std::pair<size_t, float> morphShapeFrame(const Mesh& m, float local) {
+    if (m.frames.size() <= 1 || m.frameKeys.empty()) return {0, 0.0f};
+    std::vector<double> gaps;
+    gaps.reserve(m.frameKeys.size());
+    for (float v : m.frameKeys) gaps.push_back(double(v));
+    double total = 0.0;
+    for (double v : gaps) if (v > 0.0) total += v;
+    if (total < 1e-3) return {0, 0.0f};
+    float shapeTime = std::fmod(std::max(0.0f, local), float(total));
+    Times times(gaps);
+    return times.locate(shapeTime);
+}
+
+static void blendCanonical(gl::CanonicalVertex& a, const gl::CanonicalVertex& b, float t) {
+    float inv = 1.0f - t;
+    for (int k = 0; k < 3; ++k) {
+        a.pos[k] = a.pos[k] * inv + b.pos[k] * t;
+        a.normal[k] = a.normal[k] * inv + b.normal[k] * t;
+        a.tangent[k] = a.tangent[k] * inv + b.tangent[k] * t;
+        a.binormal[k] = a.binormal[k] * inv + b.binormal[k] * t;
+    }
+    for (int k = 0; k < 2; ++k) a.uv[k] = a.uv[k] * inv + b.uv[k] * t;
+    for (int k = 0; k < 4; ++k) a.color[k] = a.color[k] * inv + b.color[k] * t;
+}
+
+
+
+gl::Mesh* objSubdrawMorphMesh(const Mesh& m, const SubDraw& sub, float local,
+                              std::vector<std::unique_ptr<gl::Mesh>>& scratch,
+                              uint32_t& startOut, uint32_t& countOut) {
+    size_t vbGlobal = size_t(std::max(0, sub.vbGlobal));
+    size_t ibSlot = size_t(std::max(0, sub.ibSlot));
+    if (!m.streamArrays.empty()) {
+        size_t saIdx = 0;
+        if (!m.streamMaps.empty() && !m.streamMaps[0].empty() && m.streamMaps[0][0] < m.streamArrays.size())
+            saIdx = m.streamMaps[0][0];
+        const StreamArray& sa = m.streamArrays[saIdx];
+        size_t mapSlot = size_t(std::max(0, sub.vbSlot));
+        if (mapSlot < sa.vertexBuffers.size()) vbGlobal = sa.vertexBuffers[mapSlot];
+        else if (!sa.vertexBuffers.empty()) vbGlobal = sa.vertexBuffers[0];
+        if (mapSlot < sa.offsets.size()) ibSlot = sa.offsets[mapSlot];
+        else if (!sa.offsets.empty()) ibSlot = sa.offsets[0];
+    }
+
+    auto shapes = morphShapeFrame(m, local);
+    size_t frame = shapes.first;
+    float tween = shapes.second;
+    std::vector<gl::CanonicalVertex> base;
+    if (!meshStreamToCanonicalFrame(m, vbGlobal, int(frame), base)) return nullptr;
+
+    if (frame + 1 < m.frames.size()) {
+        std::vector<gl::CanonicalVertex> next;
+        if (meshStreamToCanonicalFrame(m, vbGlobal, int(frame + 1), next) && next.size() == base.size())
+            for (size_t i = 0; i < base.size(); ++i) blendCanonical(base[i], next[i], tween);
+    }
+
+    std::vector<uint32_t> indices;
+    if (ibSlot < m.indexBuffers.size()) indices = m.indexBuffers[ibSlot].indices;
+    else if (!m.indexBuffers.empty()) indices = m.indexBuffers[0].indices;
+    else return nullptr;
+
+    auto mesh = std::make_unique<gl::Mesh>();
+    mesh->upload(base, indices);
+    gl::Mesh* ptr = mesh.get();
+    scratch.push_back(std::move(mesh));
+    startOut = sub.start;
+    countOut = sub.count;
+    return ptr;
+}
+
 // ---------------- full render ----------------
 
 void SushiEngine::render(const Camera& camera, float time, int width, int height, const std::vector<DrawCall>& extraCalls) {
     if (width <= 0 || height <= 0) return;
+    morphScratch_.clear();
 
     float aspect = float(width) / float(height);
     glm::mat4 projection = Lens::toOpenGL(lens.projection(camera.fov, aspect, aspect));
@@ -1256,6 +1366,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     const ShaderRec& sh = sceneFile_.shaders[shi];
                     std::string shaderName = sh.raw.empty() ? "" : Reader::cstr(sh.raw.data(), sh.raw.size());
                     call.shaderMode = shaderModeForName(shaderName);
+                    call.bumpXyScale = shaderUsesBumpXyScale(shaderName);
                     call.fullBright = call.shaderMode == ShaderMode::FullBright || call.shaderMode == ShaderMode::GasSignFullBright;
                 }
             }
@@ -1323,7 +1434,9 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 if (sub.count == 0) continue;
                 uint32_t startOut = sub.start, countOut = sub.count;
                 // We render with range from commands; mesh built with correct ib; start/count refer into it.
-                gl::Mesh* gmesh = objSubdrawMesh(inst.model, mi, sub, startOut, countOut);
+                gl::Mesh* gmesh = model.morph
+                    ? objSubdrawMorphMesh(mesh, sub, local, morphScratch_, startOut, countOut)
+                    : objSubdrawMesh(inst.model, mi, sub, startOut, countOut);
                 if (!gmesh) continue;
 
                 // palette
@@ -1372,6 +1485,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.emissive += call.baseColor * meshEditedFloat(mesh, sub.params, {"fGlowStrength", "fGlowAmountEmissive", "fBrightness", "fDiffuseBrightness"}, 0.0f, local);   // conservative glow adds
                 call.opacity = meshEditedFloat(mesh, sub.params, {"fOpacity", "fAlpha", "fTransparency", "fAlphaScale"}, 1.0f, local);
                 call.bumpScale = meshEditedFloat(mesh, sub.params, {"fBumpScale", "vBumpScale", "bumpScale", "fNormalScale", "fNormalDepth", "fBumpDepth", "fBumpAmount", "fBumpStrength"}, 1.0f, local);
+                call.bumpXyScale = shaderUsesBumpXyScale(mesh.shader);
                 // lightmap + bump
                 if (sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()) call.lightmapTexture = model.textures[size_t(sub.lightTexIndex)];
                 if (sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()) call.bumpTexture = model.textures[size_t(sub.bumpTexIndex)];

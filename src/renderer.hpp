@@ -80,6 +80,7 @@ struct DrawCall {
     glm::vec3 emissive{0.0f};
     float shininess = 32.0f;
     float bumpScale = 1.0f;
+    bool bumpXyScale = false;   // original `SiComputeNormalATI2Nxy` vs `SiComputeNormalATI2N`
     float opacity = 1.0f;
     bool castsShadow = true;
 };
@@ -161,6 +162,7 @@ private:
         std::vector<std::vector<SubDraw>> subdraws;   // per mesh
         std::vector<GLuint> textures;                 // per mesh-texture
         glm::vec3 center{0.0f};
+        bool morph = false;       // original animation-supplied morph meshes
     };
     struct Instance {
         std::string name;
@@ -172,6 +174,7 @@ private:
     std::vector<std::unique_ptr<Model>> models_;
     std::vector<Instance> instances_;
     std::unordered_map<uint64_t, std::unique_ptr<gl::Mesh>> objMeshCache_;   // per (model,mesh,vb,ib)
+    std::vector<std::unique_ptr<gl::Mesh>> morphScratch_;   // per-frame CPU morph output, valid until render returns
 
     std::vector<std::unique_ptr<gl::Texture>> ownedTextures_;
     std::unordered_map<std::string, GLuint> byName_;

@@ -123,6 +123,7 @@ uniform int   u_lightmap_set;
 uniform int   u_bump_set;
 uniform int   u_cube_set;
 uniform float u_bump_scale;
+uniform int   u_bump_xy_scale;
 uniform vec3 u_base_color;
 uniform vec3 u_ambient;
 uniform vec3 u_light_dir;    // normalized direction light shines (world space)
@@ -231,11 +232,18 @@ void main() {
         // tangent-space normal map (`SiComputeNormalATI2N`-style), V flip for OpenGL
         vec2 buv = vec2(v_texcoord.x, 1.0 - v_texcoord.y);
         vec2 bxy = texture2D(u_bump, buv).xy * 2.0 - 1.0;
-        // Original `SiComputeNormalATI2N(v, zscale)`:
-        // v=2*v-1; z=sqrt(1-dot(v.xy,v.xy)); z*=zscale; normalize.
         float bz = sqrt(max(0.0, 1.0 - dot(bxy, bxy)));
         float bscale = u_bump_scale;
-        vec3 tn = normalize(vec3(bxy, bz * bscale));
+        vec3 tn;
+        if (u_bump_xy_scale == 1) {
+            // Original `SiComputeNormalATI2Nxy(v, xyscale)`:
+            // v=2*v-1; z=sqrt(1-dot(v.xy,v.xy)); v.xy*=xyscale; normalize.
+            tn = normalize(vec3(bxy * bscale, bz));
+        } else {
+            // Original `SiComputeNormalATI2N(v, zscale)`:
+            // v=2*v-1; z=sqrt(1-dot(v.xy,v.xy)); z*=zscale; normalize.
+            tn = normalize(vec3(bxy, bz * bscale));
+        }
         vec3 T = length(v_tangent) > 0.0001 ? normalize(v_tangent) : vec3(1.0, 0.0, 0.0);
         vec3 B = length(v_binormal) > 0.0001 ? normalize(v_binormal) : vec3(0.0, 1.0, 0.0);
         n = normalize(T * tn.x + B * tn.y + n * tn.z);
