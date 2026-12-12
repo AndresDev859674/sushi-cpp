@@ -308,6 +308,14 @@ ShaderMode shaderModeForName(const std::string& shaderName) {
     if (n == "ostreetlightflaresk.ssh") return ShaderMode::LampFlareStreet;
     if (n == "olamplightbulbsk.ssh") return ShaderMode::LampBulb;
     if (n == "olampglass.ssh" || n == "olampglassdroplets.ssh") return ShaderMode::EnvGlass;
+    if (n == "orooftopplexiglass.ssh" || n == "ocarglassnowiperssk.ssh" || n == "ocarglasswiperssk.ssh"
+        || n == "owindowenvmapbumpspeccolorssk.ssh" || n == "owindowenvmapbumpcolorspecsk.ssh"
+        || n == "owindowenvmapbumpcolorspeclm.ssh" || n == "owindowenvmapbumpcolorspeclmopaque.ssh"
+        || n == "owindowenvmapspecsk.ssh") return ShaderMode::EnvGlass;
+    if (n == "osignlightsk.ssh") return ShaderMode::FullBright;
+    if (n == "olightconesk.ssh") return ShaderMode::LightCone;
+    if (n == "olightconeangledsk.ssh" || n == "olightconerainsk.ssh" || n == "olightconerainfinsk.ssh" || n == "ocarlightconesk.ssh")
+        return ShaderMode::LightConeAngled;
     return ShaderMode::Generic;
 }
 
@@ -1368,6 +1376,7 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         prog.set1i("u_cube", 4);
         prog.set1i("u_reflection", 5);
         prog.set2f("u_resolution", float(renderWidth_), float(renderHeight_));
+        prog.set1f("u_time", renderTime_);
         prog.set3f("u_emissive", glm::vec3(0.0f));
         prog.set1f("u_opacity", 1.0f);
         prog.set1i("u_shader_mode", 0);
@@ -1721,9 +1730,12 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.reflectionStrength = paramFloat(d.params, "fBumpStrength", 0.05f, time);
                 call.reflectionTint = paramVec(d.params, "cGlow", glm::vec3(0.4f), time);
                 call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
+            } else if (call.shaderMode == ShaderMode::LightCone || call.shaderMode == ShaderMode::LightConeAngled) {
+                call.baseColor = glm::vec3(1.0f); call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f; call.additiveBlend = true; call.transparent = true;
             } else if (call.shaderMode == ShaderMode::UnlitTexture || call.shaderMode == ShaderMode::LightmapOnly || call.shaderMode == ShaderMode::UnlitAdd) {
                 call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
-                if (call.shaderMode == ShaderMode::UnlitAdd) call.baseColor = paramVec(d.params, "cBase", glm::vec3(0.3f), time); else call.baseColor = glm::vec3(1.0f);
+                if (call.shaderMode == ShaderMode::UnlitAdd) { call.baseColor = paramVec(d.params, "cBase", glm::vec3(0.3f), time); call.additiveBlend = true; call.transparent = true; }
+                else call.baseColor = glm::vec3(1.0f);
             }
             call.start = it.start;
             call.count = it.count;
@@ -1757,7 +1769,9 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
             bool transparent = (mflags & 8u) != 0;
             bool hidden = (mflags & 0x10u) != 0;
             if (hidden) continue;
-            bool skinned = mesh.header.element("blendweight", 0) != nullptr && mesh.header.element("blendindices", 0) != nullptr && !bones.empty();
+            // Some Sushi meshes carry per-vertex blend indices with implicit weight 1
+            // (no BlendWeight element), e.g. ToyShop lamp flares; treat as skinned.
+            bool skinned = (mesh.header.element("blendweight", 0) != nullptr || mesh.header.element("blendindices", 0) != nullptr) && !bones.empty();
 
             const std::vector<SubDraw>* subdraws = mi < model.subdraws.size() ? &model.subdraws[mi] : nullptr;
             std::vector<SubDraw> scanned;
@@ -1807,7 +1821,14 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
 
                 DrawCall call;
                 call.mesh = gmesh;
+                // Skinned meshes use bone palette matrices directly (world-space skinning).
+                // Non-skinned meshes are transformed by the bound bone/root matrix.
                 call.model = identity;
+                if (!skinned) {
+                    int bi = sub.slots[0];
+                    if (bi < 0) bi = 0;
+                    call.model = (nb > 0) ? skinning[size_t(bi % int(nb))] : identity;
+                }
                 call.palette = std::move(palette);
                 call.skinned = skinned;
                 call.transparent = transparent;
@@ -1871,12 +1892,27 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     call.reflectionStrength = meshEditedFloat(mesh, sub.params, {"BumpStrength", "fBumpStrength"}, shaderMode == ShaderMode::FloorReflection ? 0.1f : 0.05f, local);
                     if (shaderMode == ShaderMode::TableReflection)
                         call.reflectionTint = meshEditedVec(mesh, sub.params, {"cGlow"}, glm::vec3(0.4f), local);
+                } else if (shaderMode == ShaderMode::LightCone || shaderMode == ShaderMode::LightConeAngled) {
+                    call.baseColor = glm::vec3(1.0f);
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.opacity = 1.0f;
+                    call.additiveBlend = true;
+                    call.transparent = true;
+                } else if (shaderMode == ShaderMode::EnvGlass) {
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.transparent = true;
                 } else if (shaderMode == ShaderMode::UnlitTexture || shaderMode == ShaderMode::LightmapOnly || shaderMode == ShaderMode::UnlitAdd) {
                     call.baseColor = shaderMode == ShaderMode::UnlitAdd ? call.baseColor : glm::vec3(1.0f);
                     call.specularColor = glm::vec3(0.0f);
                     call.emissive = glm::vec3(0.0f);
                     call.opacity = 1.0f;
-                    if (shaderMode == ShaderMode::UnlitAdd) call.baseColor = meshEditedVec(mesh, sub.params, {"cBase"}, glm::vec3(0.3f), local);
+                    if (shaderMode == ShaderMode::UnlitAdd) {
+                        call.baseColor = meshEditedVec(mesh, sub.params, {"cBase", "vColor", "cColor"}, glm::vec3(0.3f), local);
+                        call.additiveBlend = true;
+                        call.transparent = true;
+                    }
                 }
                 call.start = startOut;
                 call.count = countOut;
@@ -1893,6 +1929,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     // lighting
     glm::vec3 lDir, lColor, lAmbient;
     sceneLighting(time, lDir, lColor, lAmbient);
+    renderTime_ = time;
 
     // shadow
     glm::mat4 shadowMatrix(1.0f);
@@ -2058,7 +2095,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
         glDisable(GL_CULL_FACE);
         if (glow) {
             bloomCompositeProgram_.use();
-            bloomCompositeProgram_.set1f("u_strength", 0.8f);
+            bloomCompositeProgram_.set1f("u_strength", 1.5f);
             renderFullscreen(targetColorTex, bloomCompositeProgram_, "u_scene", bloomFboA_->colorTexture(), "u_bloom");
         } else {
             renderFullscreen(targetColorTex, presentProgram_, "u_image");

@@ -68,6 +68,8 @@ enum class ShaderMode : int {
     LampFlare = 14,          // oLampLightFlareSk
     LampFlareStreet = 15,    // oStreetLightFlareSk
     LampBulb = 16,           // oLampLightBulbSk
+    LightCone = 17,          // oLightConeSk
+    LightConeAngled = 18,    // oLightConeAngledSk / rain variants
 };
 
 ShaderMode shaderModeForName(const std::string& shaderName);
@@ -139,6 +141,7 @@ public:
 
     Lens lens;
     float ambientScale = 1.0f;
+    float renderTime_ = 0.0f;
     float sceneRadius = 1000.0f;
     glm::vec3 sceneCenter{0.0f};
 

@@ -147,6 +147,7 @@ uniform float u_reflection_strength;
 uniform vec3  u_reflection_tint;
 uniform vec2  u_resolution;
 uniform int   u_shader_mode;   // ShaderMode exact backport selector
+uniform float u_time;
 
 // Keep in sync with sushi::ShaderMode.
 #define SUSHI_SHADER_GENERIC 0
@@ -166,6 +167,8 @@ uniform int   u_shader_mode;   // ShaderMode exact backport selector
 #define SUSHI_SHADER_LAMP_FLARE 14
 #define SUSHI_SHADER_LAMP_FLARE_STREET 15
 #define SUSHI_SHADER_LAMP_BULB 16
+#define SUSHI_SHADER_LIGHT_CONE 17
+#define SUSHI_SHADER_LIGHT_CONE_ANGLED 18
 
 varying vec2 v_texcoord;
 varying vec3 v_normal;
@@ -263,21 +266,49 @@ void main() {
         return;
     }
     if (u_shader_mode == SUSHI_SHADER_ENV_GLASS) {
-        // sChandelierGlass Normal*: incandescent + 2*fresnel*cEnv; a=0.5*incandescent.a.
-        vec4 incandescent = texture2D(u_base, earlyUv);
+        // sChandelierGlass / env-glass approximation: incandescent + fresnel env.
+        vec4 incandescent = u_texture_set == 1 ? texture2D(u_base, earlyUv) : vec4(u_base_color, 1.0);
         vec3 n = normalize(v_normal);
         vec3 viewDir = normalize(u_camera_pos - v_world_pos);
         vec3 refl = normalize(2.0 * dot(viewDir, n) * n - viewDir);
-        vec3 env = u_cube_set == 1 ? textureCube(u_cube, refl).rgb : vec3(0.0);
+        vec3 env = u_cube_set == 1 ? textureCube(u_cube, refl).rgb : vec3(0.15, 0.18, 0.22);
         float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
         float fresnel = pow(1.0 - ndv, 4.0) * 0.95 + 0.05;
-        gl_FragColor = vec4(incandescent.rgb + 2.0 * fresnel * env, 0.5 * incandescent.a);
+        float alpha = u_texture_set == 1 ? (0.5 * incandescent.a) : clamp(0.15 + fresnel * 0.55, 0.1, 0.85);
+        gl_FragColor = vec4(incandescent.rgb + 2.0 * fresnel * env, alpha);
         return;
     }
     if (u_shader_mode == SUSHI_SHADER_COLOR_VERTEX) {
         // sColorDOF NormalFastRT0: o.rgb = baseColor (COLOR1). Only COLOR0 is
         // carried today, so this is the closest available interpolated color.
         gl_FragColor = vec4(v_color.rgb, 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_LIGHT_CONE || u_shader_mode == SUSHI_SHADER_LIGHT_CONE_ANGLED) {
+        // ToyShop oLightConeSk / oLightConeAngledSk: additive volumetric cone.
+        // Base texture is packed noise (RGB). Alpha from fresnel edge fade * distance
+        // attenuation * scrolling noise. ToneMapHDRColor(x)=x*0.25.
+        vec3 n = normalize(v_normal);
+        vec3 V = normalize(u_camera_pos - v_world_pos);
+        float ndv = abs(dot(n, V));
+        float fresnelFade = pow(clamp(ndv, 0.0, 1.0), 2.0);
+        float atten = (u_shader_mode == SUSHI_SHADER_LIGHT_CONE) ? (v_texcoord.y * v_texcoord.y) : pow(clamp(v_texcoord.y, 0.0, 1.0), 0.7);
+        if (u_shader_mode == SUSHI_SHADER_LIGHT_CONE) {
+            vec2 uv1 = vec2(v_texcoord.x - u_time * 0.1, v_texcoord.y);
+            vec2 uv2 = vec2(v_texcoord.x + u_time * 0.05, v_texcoord.y);
+            vec3 n1 = u_texture_set == 1 ? texture2D(u_base, vec2(uv1.x, 1.0 - uv1.y)).rgb : vec3(0.5);
+            vec3 n2 = u_texture_set == 1 ? texture2D(u_base, vec2(uv2.x, 1.0 - uv2.y)).rgb : vec3(0.5);
+            float noise = n1.r * 0.35 + n2.g * 0.35;
+            noise = ((1.0 / 0.9) * (noise - 0.1)) / 2.0;
+            gl_FragColor = vec4(vec3(1.0), clamp(noise, 0.0, 1.0) * fresnelFade * atten);
+        } else {
+            vec2 s1 = vec2(2.0, 1.5) * v_texcoord; s1.x -= (u_time * 0.18);
+            vec2 s2 = vec2(2.0, 2.0) * v_texcoord; s2.x += (u_time * 0.21);
+            float sn = (u_texture_set == 1 ? texture2D(u_base, vec2(s1.x, 1.0 - s1.y)).r : 0.5)
+                     + (u_texture_set == 1 ? texture2D(u_base, vec2(s2.x, 1.0 - s2.y)).g : 0.5);
+            float noise = 0.10 * (sn - 0.1);
+            gl_FragColor = vec4(vec3(0.5), clamp(noise, 0.0, 1.0) * fresnelFade * atten);
+        }
         return;
     }
     if (u_shader_mode == SUSHI_SHADER_LAMP_FLARE || u_shader_mode == SUSHI_SHADER_LAMP_FLARE_STREET) {
@@ -752,7 +783,7 @@ varying vec2 v_uv;
 void main() {
     vec4 c = texture2D(u_image, v_uv);
     float l = dot(c.rgb, vec3(0.3, 0.59, 0.11));
-    float k = max(l - 0.7, 0.0) / max(l, 1e-4);
+    float k = max(l - 0.55, 0.0) / max(l, 1e-4);
     gl_FragColor = vec4(c.rgb * k, 1.0);
 }
 )GLSL";
