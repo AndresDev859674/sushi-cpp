@@ -140,6 +140,16 @@ uniform float u_shininess;
 uniform int   u_texture_set;
 uniform int   u_shadow_enabled;
 uniform float u_opacity;
+uniform int   u_shader_mode;   // ShaderMode exact backport selector
+
+// Keep in sync with sushi::ShaderMode.
+#define SUSHI_SHADER_GENERIC 0
+#define SUSHI_SHADER_SOLID_COLOR 1
+#define SUSHI_SHADER_FULL_BRIGHT 2
+#define SUSHI_SHADER_GAS_SIGN_FULL_BRIGHT 3
+#define SUSHI_SHADER_UNLIT_TEXTURE 4
+#define SUSHI_SHADER_LIGHTMAP_ONLY 5
+#define SUSHI_SHADER_UNLIT_ADD 6
 
 varying vec2 v_texcoord;
 varying vec3 v_normal;
@@ -163,16 +173,69 @@ float shadowFactor(vec4 sc) {
     return 1.0;
 }
 
+vec2 sushiUv() {
+    // Sushi/D3D textures start at top-left; OpenGL samples from bottom-left.
+    return vec2(v_texcoord.x, 1.0 - v_texcoord.y);
+}
+
 void main() {
+    // ===================== faithful shader-specific backports =====================
+    vec2 earlyUv = sushiUv();
+
+    if (u_shader_mode == SUSHI_SHADER_SOLID_COLOR) {
+        // Rhino/oSolidColorSk.ssh NormalFastRT0 `o.rgb = vColor`.
+        // Original also writes DOF output alpha; rendering output here is opaque.
+        gl_FragColor = vec4(u_base_color, 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_FULL_BRIGHT) {
+        // ToyShop/oBaseFullBrightSk.ssh Normal*:
+        // `o.rgb = ToneMapHDRColor(cBase * 2.0); o.a = fGlowAmount`.
+        // iHDR `ToneMapHDRColor(cIn) = cIn * 0.25` => `cBase * 0.5`.
+        vec3 cBase = texture2D(u_base, earlyUv).rgb;
+        gl_FragColor = vec4(cBase * 0.5, u_opacity);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_GAS_SIGN_FULL_BRIGHT) {
+        // ToyShop/oGasSignAnimFullBrightSk.ssh Normal*:
+        // attenuate `cBase`, then `ToneMapHDRColor(cBase); o.a=fGlowAmount`.
+        float glow = u_opacity;
+        vec3 cBase = texture2D(u_base, earlyUv).rgb;
+        cBase *= (1.0 - 0.5 * glow);
+        gl_FragColor = vec4(cBase * 0.25, glow);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_UNLIT_TEXTURE) {
+        // Rhino/oSkyDomeDOF.ssh Normal*: unlit base image.
+        vec3 cLight = texture2D(u_base, earlyUv).rgb;
+        gl_FragColor = vec4(cLight, 1.0);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_LIGHTMAP_ONLY) {
+        // sLightmapDOF.ssh NormalFastRT0 / oLightmapSkDOF.ssh NormalFastRT*:
+        // output lightmap only, no base, FastRT, specular, or depth blur.
+        vec3 cLight = u_lightmap_set == 1 ? texture2D(u_lightmap, earlyUv).rgb
+                                          : texture2D(u_base, earlyUv).rgb;
+        gl_FragColor = vec4(cLight, u_opacity);
+        return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_UNLIT_ADD) {
+        // sLightRod.ssh NormalFastRT0: `o.rgb = incandescent + cBase`.
+        vec3 incandescent = texture2D(u_base, earlyUv).rgb;
+        gl_FragColor = vec4(incandescent + u_base_color, u_opacity);
+        return;
+    }
+
     vec3 n = normalize(v_normal);
     if (u_bump_set == 1) {
         // tangent-space normal map (`SiComputeNormalATI2N`-style), V flip for OpenGL
         vec2 buv = vec2(v_texcoord.x, 1.0 - v_texcoord.y);
         vec2 bxy = texture2D(u_bump, buv).xy * 2.0 - 1.0;
-        vec2 bxy_c = clamp(bxy, -1.0, 1.0);
-        float bz = sqrt(max(0.0, 1.0 - dot(bxy_c, bxy_c)));
-        float bscale = u_bump_scale > 0.0001 ? u_bump_scale : 1.0;
-        vec3 tn = normalize(vec3(bxy_c, bz * bscale));
+        // Original `SiComputeNormalATI2N(v, zscale)`:
+        // v=2*v-1; z=sqrt(1-dot(v.xy,v.xy)); z*=zscale; normalize.
+        float bz = sqrt(max(0.0, 1.0 - dot(bxy, bxy)));
+        float bscale = u_bump_scale;
+        vec3 tn = normalize(vec3(bxy, bz * bscale));
         vec3 T = length(v_tangent) > 0.0001 ? normalize(v_tangent) : vec3(1.0, 0.0, 0.0);
         vec3 B = length(v_binormal) > 0.0001 ? normalize(v_binormal) : vec3(0.0, 1.0, 0.0);
         n = normalize(T * tn.x + B * tn.y + n * tn.z);

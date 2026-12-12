@@ -260,6 +260,17 @@ SceneLightInfo lightAt(const Light& l) {
 
 }  // namespace
 
+ShaderMode shaderModeForName(const std::string& shaderName) {
+    std::string n = lower(baseName(shaderName));
+    if (n == "osolidcolorsk.ssh") return ShaderMode::SolidColor;
+    if (n == "obasefullbrightsk.ssh") return ShaderMode::FullBright;
+    if (n == "ogassignanimfullbrightsk.ssh") return ShaderMode::GasSignFullBright;
+    if (n == "oskydomedof.ssh") return ShaderMode::UnlitTexture;
+    if (n == "slightmapdof.ssh" || n == "olightmapskdof.ssh") return ShaderMode::LightmapOnly;
+    if (n == "slightrod.ssh") return ShaderMode::UnlitAdd;
+    return ShaderMode::Generic;
+}
+
 // ---------------- command scan ----------------
 
 std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
@@ -1139,6 +1150,7 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         prog.set1i("u_cube", 4);
         prog.set3f("u_emissive", glm::vec3(0.0f));
         prog.set1f("u_opacity", 1.0f);
+        prog.set1i("u_shader_mode", 0);
     }
 
     for (const DrawCall& call : calls) {
@@ -1150,7 +1162,11 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             prog.setMat4("u_mvp", viewProj * call.model);
             prog.setMat4("u_model", call.model);
             prog.set1i("u_skinned", call.skinned ? 1 : 0);
-            prog.set3f("u_base_color", call.fullBright ? call.baseColor * 0.5f : call.baseColor);   // original oBaseFullBrightSk ToneMapHDRColor(cBase*2) = cBase*0.5
+            prog.set1i("u_shader_mode", int(call.shaderMode));
+            if (call.shaderMode == ShaderMode::FullBright) prog.set3f("u_base_color", call.baseColor);   // shader applies original `cBase * 2` + `ToneMapHDRColor`
+            else if (call.shaderMode == ShaderMode::GasSignFullBright) prog.set3f("u_base_color", glm::vec3(1.0f));
+            else if (call.fullBright) prog.set3f("u_base_color", call.baseColor * 0.5f);
+            else prog.set3f("u_base_color", call.baseColor);
             prog.set3f("u_specular_color", call.specularColor);
             prog.set1f("u_shininess", call.shininess);
             prog.set1f("u_opacity", call.opacity);
@@ -1160,7 +1176,7 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             prog.set1i("u_cube_set", call.cubeTexture ? 1 : 0);
             prog.set1f("u_bump_scale", call.bumpScale);
             prog.set3f("u_emissive", call.emissive);
-            if (call.fullBright) {   // original `oBaseFullBrightSk`: no lights, base * 2 + glow
+            if (call.fullBright) {   // original `oBaseFullBrightSk`: no lights + `ToneMapHDRColor(cBase*2)` + glow
                 prog.set3f("u_ambient", glm::vec3(1.0f));
                 prog.set3f("u_light_color", glm::vec3(0.0f));
                 prog.set1i("u_light_positional", 0);
@@ -1234,12 +1250,31 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
             call.skinned = false;
             call.transparent = scene_.geometry[gi].transparent();
             call.baseTexture = it.draw < sceneBaseTex_.size() ? sceneBaseTex_[it.draw] : 0;
+            {
+                size_t shi = scene_.geometry[gi].shader();
+                if (shi < sceneFile_.shaders.size()) {
+                    const ShaderRec& sh = sceneFile_.shaders[shi];
+                    std::string shaderName = sh.raw.empty() ? "" : Reader::cstr(sh.raw.data(), sh.raw.size());
+                    call.shaderMode = shaderModeForName(shaderName);
+                    call.fullBright = call.shaderMode == ShaderMode::FullBright || call.shaderMode == ShaderMode::GasSignFullBright;
+                }
+            }
             call.baseColor = paramVec(d.params, "cBaseColor", paramVec(d.params, "cDiffuseColor", glm::vec3(1.0f), time), time);
             call.specularColor = paramVec(d.params, "cSpecularColor", paramVec(d.params, "cSpecular", glm::vec3(1.0f), time), time);
             call.emissive = paramVec(d.params, "cEmissiveColor", paramVec(d.params, "cSelfIllum", paramVec(d.params, "cEmissive", glm::vec3(0.0f), time), time), time);
             call.shininess = paramFloat(d.params, "fShininess", paramFloat(d.params, "fSpecularPower", paramFloat(d.params, "specularPower", 32.0f, time), time), time);
             if (call.shininess < 1.0f) call.shininess = 32.0f;
             call.opacity = paramFloat(d.params, "fOpacity", paramFloat(d.params, "fAlpha", 1.0f, time), time);
+            if (call.shaderMode == ShaderMode::SolidColor) {
+                call.baseColor = paramVec(d.params, "vColor", glm::vec3(0.8f), time);
+                call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
+            } else if (call.fullBright) {
+                call.baseColor = glm::vec3(1.0f); call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f);
+                call.opacity = paramFloat(d.params, "fGlowAmount", call.shaderMode == ShaderMode::GasSignFullBright ? 1.0f : 0.0f, time);
+            } else if (call.shaderMode == ShaderMode::UnlitTexture || call.shaderMode == ShaderMode::LightmapOnly || call.shaderMode == ShaderMode::UnlitAdd) {
+                call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
+                if (call.shaderMode == ShaderMode::UnlitAdd) call.baseColor = paramVec(d.params, "cBase", glm::vec3(0.3f), time); else call.baseColor = glm::vec3(1.0f);
+            }
             call.start = it.start;
             call.count = it.count;
             calls.push_back(call);
@@ -1319,7 +1354,9 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.skinned = skinned;
                 call.transparent = transparent;
                 call.baseTexture = baseTex;
-                bool fullBright = lower(mesh.shader).find("fullbright") != std::string::npos;
+                ShaderMode shaderMode = shaderModeForName(mesh.shader);
+                call.shaderMode = shaderMode;
+                bool fullBright = shaderMode == ShaderMode::FullBright || shaderMode == ShaderMode::GasSignFullBright;
                 call.fullBright = fullBright;
                 call.baseColor = glm::vec3(1.0f);
                 call.specularColor = glm::vec3(1.0f);
@@ -1339,9 +1376,29 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 if (sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()) call.lightmapTexture = model.textures[size_t(sub.lightTexIndex)];
                 if (sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()) call.bumpTexture = model.textures[size_t(sub.bumpTexIndex)];
                 if (sub.cubeTexIndex >= 0 && size_t(sub.cubeTexIndex) < model.textures.size()) call.cubeTexture = model.textures[size_t(sub.cubeTexIndex)];
-                if (fullBright) {
-                    // original oBaseFullBrightSk `fGlowAmount` output alpha
-                    call.opacity = meshEditedFloat(mesh, sub.params, {"fGlowAmount"}, call.opacity, local);
+                // Shader-specific exact backports. Don't leak parameters the
+                // original shader doesn't read into its output.
+                if (shaderMode == ShaderMode::SolidColor) {
+                    call.baseColor = meshEditedVec(mesh, sub.params, {"vColor"}, glm::vec3(0.8f), local);
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.opacity = 1.0f;
+                    call.bumpScale = 1.0f;
+                } else if (fullBright) {
+                    // original FullBright shaders read base texture + `fGlowAmount`,
+                    // not generic diffuse/specular/emissive/base-color parameters.
+                    call.baseColor = glm::vec3(1.0f);
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    float glowDefault = shaderMode == ShaderMode::GasSignFullBright ? 1.0f : 0.0f;   // original FullBright fGlowAmount defaults
+                    call.opacity = meshEditedFloat(mesh, sub.params, {"fGlowAmount"}, glowDefault, local);
+                    call.bumpScale = 1.0f;
+                } else if (shaderMode == ShaderMode::UnlitTexture || shaderMode == ShaderMode::LightmapOnly || shaderMode == ShaderMode::UnlitAdd) {
+                    call.baseColor = shaderMode == ShaderMode::UnlitAdd ? call.baseColor : glm::vec3(1.0f);
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.opacity = 1.0f;
+                    if (shaderMode == ShaderMode::UnlitAdd) call.baseColor = meshEditedVec(mesh, sub.params, {"cBase"}, glm::vec3(0.3f), local);
                 }
                 call.start = startOut;
                 call.count = countOut;

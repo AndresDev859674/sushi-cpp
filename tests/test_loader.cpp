@@ -5,6 +5,7 @@
 
 #include "camera.hpp"
 #include "loader.hpp"
+#include "renderer.hpp"
 
 using namespace sushi;
 
@@ -142,8 +143,21 @@ void testRealAssets() {
     if (const auto* data = arc.get("Scenes/Scene.ati")) { SceneFile s = readSceneFile(*data); CHECK(s.scene.draws.size() > 0, "scene draws"); }
 }
 
+void testShaderModes() {
+    CHECK(shaderModeForName("Rhino/oSolidColorSk.ssh") == ShaderMode::SolidColor, "oSolidColorSk shader mode");
+    CHECK(shaderModeForName("ToyShop\\oBaseFullBrightSk.ssh") == ShaderMode::FullBright, "oBaseFullBrightSk shader mode");
+    CHECK(shaderModeForName("ToyShop/oGasSignAnimFullBrightSk.ssh") == ShaderMode::GasSignFullBright, "oGasSignAnimFullBrightSk not misclassified");
+    CHECK(shaderModeForName("Rhino/oSkyDomeDOF.ssh") == ShaderMode::UnlitTexture, "oSkyDomeDOF shader mode");
+    CHECK(shaderModeForName("Rhino/sLightmapDOF.ssh") == ShaderMode::LightmapOnly, "sLightmapDOF shader mode");
+    CHECK(shaderModeForName("Rhino/oLightmapSkDOF.ssh") == ShaderMode::LightmapOnly, "oLightmapSkDOF shader mode");
+    CHECK(shaderModeForName("Rhino/sLightRod.ssh") == ShaderMode::UnlitAdd, "sLightRod shader mode");
+    CHECK(shaderModeForName("Rhino/sBaseLightmapDOF.ssh") == ShaderMode::Generic, "multi-UV shader not falsely claimed");
+    CHECK(shaderModeForName("Unknown.ssh") == ShaderMode::Generic, "unknown shader falls back");
+}
+
 int main() {
     testReader();
+    testShaderModes();
     testDxt1();
     testDxt1Transparent();
     testDxt5Alpha();

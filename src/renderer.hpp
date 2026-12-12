@@ -47,6 +47,20 @@ bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::Canon
 bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
                                  std::vector<gl::CanonicalVertex>& verts, std::vector<uint32_t>& indicesOut);
 
+// Faithful per-shader backports. Generic keeps the simplified shared lighting;
+// other modes mirror original Sushi shader pixel output for specific shaders.
+enum class ShaderMode : int {
+    Generic = 0,
+    SolidColor = 1,          // Rhino/oSolidColorSk.ssh
+    FullBright = 2,          // ToyShop/oBaseFullBrightSk.ssh
+    GasSignFullBright = 3,   // ToyShop/oGasSignAnimFullBrightSk.ssh
+    UnlitTexture = 4,        // Rhino/oSkyDomeDOF.ssh
+    LightmapOnly = 5,        // sLightmapDOF / oLightmapSkDOF
+    UnlitAdd = 6,            // sLightRod
+};
+
+ShaderMode shaderModeForName(const std::string& shaderName);
+
 struct DrawCall {
     gl::Mesh* mesh = nullptr;
     uint32_t start = 0;
@@ -59,7 +73,8 @@ struct DrawCall {
     GLuint bumpTexture = 0;
     GLuint cubeTexture = 0;
     bool transparent = false;
-    bool fullBright = false;   // original shaders marked no-lighting (e.g. oBaseFullBright)
+    bool fullBright = false;   // original shaders marked no-lighting (e.g. oBaseFullBrightSk)
+    ShaderMode shaderMode = ShaderMode::Generic;   // exact shader backport when known
     glm::vec3 baseColor{1.0f};
     glm::vec3 specularColor{1.0f};
     glm::vec3 emissive{0.0f};

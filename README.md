@@ -105,8 +105,41 @@ sh scripts/download-double-cross.sh my-assets  # into my-assets/
 
 **Pipe Dream:** original `Sushi.ati` inside `ATI_Radeon-9700_PipeDream-Demo_v1.1`
 (or its `Sushi.ati`, `Audio/AnimusicIntro.mp3`); `sushi-cpp pipedream`, or
-`SUSHI_ATI=... SUSHI_SOUNDTRACK=AnimusicIntro.mp3`.  
+`SUSHI_ATI=... SUSHI_SOUNDTRACK=AnimusicIntro.mp3`.
+
+Automated retrieval + extraction (original ATI-9700-PipeDream-Demo-v1.1.exe;
+`Sushi.ati`, `Audio/AnimusicIntro.mp3`; needs `curl`, `7z`, `mktemp`):
+
+```sh
+sh scripts/download-pipedream.sh            # into data/pipedream/
+sh scripts/download-pipedream.sh my-assets  # into my-assets/
+sushi-cpp pipedream                          # runs data/pipedream if used above
+```
+
 **Toy Shop:** original `Sushi.ati`, `Audio/SceneIntro.wav`; `sushi-cpp toy-shop`.
+
+Automated retrieval + extraction (original ati-demo-toyshop-v1.2.exe; `Sushi.ati`,
+`Audio/SceneIntro.wav`; needs `curl`, `7z`, `mktemp`):
+
+```sh
+sh scripts/download-toyshop.sh            # into data/toy-shop/
+sh scripts/download-toyshop.sh my-assets  # into my-assets/
+sushi-cpp toy-shop                         # runs data/toy-shop if used above
+```
+
+### Shader inventory
+
+Scan original `.ssh` + `.shl` shader sources inside any `Sushi.ati` without
+dumping copyrighted shader bodies:
+
+```sh
+python3 scripts/list-shaders.py data/double-cross/Sushi.ati
+python3 scripts/list-shaders.py data/pipedream/Sushi.ati --json
+```
+
+Reports shader variants, passes, properties, stream maps, `UV(...)`, `AppUpdate`,
+includes, textures, editable params, defaults, slots and references. Use it to
+choose faithful GLSL120 backports.
 
 ## What is implemented
 
@@ -175,7 +208,7 @@ sh scripts/download-double-cross.sh my-assets  # into my-assets/
   far; converted to OpenGL NDC); `Camera::on_path` Catmull-Rom spline through
   30 Hz samples, `flag` cuts, quaternion alignment, `fov` per shot, `focus`,
   `sample`, `length`, clamped time; `Camera::view`; chapter `Part` selection;
-  `Orbit`; `FreeFly` (WASD + mouse); `sceneLighting`. 
+  `Orbit`; `FreeFly` (WASD + mouse); `sceneLighting`.
 - **Rendering.** Simplified single-pass GLSL120 scene shader + shadow + post; per-draw base texture slot
   scan (`tBase`, `tBaseMap`, `tDiffuse`, `tColor`, ...); `cBaseColor`,
   `cDiffuseColor`, `cSpecularColor`, `fShininess`, `fOpacity`, `cEmissive...`
@@ -196,13 +229,21 @@ sh scripts/download-double-cross.sh my-assets  # into my-assets/
   `tNormalBump`, `tDetailNormals`, `tNoiseBump`, `tPuddleNormals`;
   `SiComputeNormalATI2N`-style); simplified **lightmap** (`tLightMap`,
   `tLightmap`, `tSecondaryLightMap`, `tLight`, `tOpacity`, `tBaseLit`, ...);
-  `oBaseFullBrightSk` checked by shader name; **`Logo2.tga` overlay** (including Rhinofx logo; `L`); lighting/shadows simplified. **Shadow pass**: FBO shadow map
+  **Shader-specific `ShaderMode` backports** in addition to simplified shared
+  lighting: `oSolidColorSk`; `oBaseFullBrightSk` `Normal*` including original
+  `cBase*2` + `ToneMapHDRColor`, `fGlowAmount`, no-lighting + clearing unused
+  params; `oGasSignAnimFullBrightSk` `Normal*` `(1-.5*glow)*cBase*.25`;
+  `oSkyDomeDOF` unlit; `sLightmapDOF` + `oLightmapSkDOF` lightmap-only;
+  `sLightRod` unlit `incandescent + cBase`. Multi-UV / FastRT / render-target /
+  DOF / Glow / reflection variants are not claimed. **`Logo2.tga` overlay**
+  (including Rhinofx logo; `L`); remaining lighting/shading simplified.
+  **Shadow pass**: FBO shadow map
   from first scene spot light (or fallback sun), `u_shadow_matrix`, shadow
   depth render + shadow factor in fragment; disable with `--no-shadows`.
   **Post-processing**: scene rendered into FBO then fullscreen present;
   `present.wgsl` -> `kPresentFragment`, `copy.wgsl` -> `kCopyFragment`,
   `overlay.wgsl` -> `kOverlay*`; opaque output (alpha holds no shadow data in
-  simplified path); disable with `--no-post`. 
+  simplified path); disable with `--no-post`.
 - **Show state machine.** Chapters + durations from FlyPaths; `go`, `setTime`,
   `advance`, pause, seek, chapter keys, `takeRestart`, `takeSeek`, fades;
   per-chapter restart sync; chapter titles.
