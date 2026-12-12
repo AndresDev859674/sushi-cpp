@@ -30,6 +30,7 @@ struct SubDraw {
     int baseTexIndex = -1; // mesh texture bound to our base shader slot; -1 none
     int lightTexIndex = -1;// mesh texture bound to lightmap shader slot; -1 none
     int bumpTexIndex = -1; // mesh texture bound to bump/normal shader slot; -1 none
+    int cubeTexIndex = -1; // mesh texture bound to environment cube slot; -1 none
     std::vector<Edited> params;   // per-draw `Edited` shader-parameter selections (op3)
     int vbSlot = 0;        // which per-stream-array set (op4 a)
     int ibSlot = 0;        // which index buffer
@@ -56,6 +57,7 @@ struct DrawCall {
     GLuint baseTexture = 0;
     GLuint lightmapTexture = 0;
     GLuint bumpTexture = 0;
+    GLuint cubeTexture = 0;
     bool transparent = false;
     bool fullBright = false;   // original shaders marked no-lighting (e.g. oBaseFullBright)
     glm::vec3 baseColor{1.0f};
@@ -76,6 +78,7 @@ public:
     void shutdown();
 
     bool loadScene(Archive& arc, const std::string& name, std::string& err);
+    bool loadSceneExtra(Archive& arc, const std::string& name, std::string& err);
     bool loadObjects(Archive& arc, const std::string& set, std::string& err);
 
     // Render one frame. `extraCalls` appended (used by cube test mode).
@@ -176,6 +179,7 @@ private:
     GLuint quadVbo_ = 0;
 
     gl::Mesh* sceneMesh(size_t geom, size_t vb);
+    void rebuildSceneResources();
     gl::Mesh* objMesh(size_t modelIdx, size_t meshIdx, size_t vbGlobal, size_t ibSlot, uint32_t& startOut, uint32_t& countOut);
     // build/find per-subdraw mesh
     gl::Mesh* objSubdrawMesh(size_t modelIdx, size_t meshIdx, const SubDraw& sub, uint32_t& startOut, uint32_t& countOut);

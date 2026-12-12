@@ -453,7 +453,17 @@ int main(int argc, char** argv) {
     std::string sceneName = settings.scenes.empty() ? "Scene" : settings.scenes[0];
     std::string err;
     if (!engine.loadScene(arc, sceneName, err)) std::fprintf(stderr, "scene: %s\n", err.c_str());
-    else std::fprintf(stderr, "scene %s: %zu draws, %zu items, %zu lights\n", sceneName.c_str(), engine.sceneDraws(), engine.sceneItems(), engine.sceneLights());
+    else {
+        // merge additional scene-set scenes when available; rendering per-chapter switching still simplified
+        if (settings.scenes.size() > 1) {
+            std::string extraName = settings.scenes[1];
+            if (extraName != sceneName) {
+                std::string extraErr;
+                if (!engine.loadSceneExtra(arc, extraName, extraErr)) std::fprintf(stderr, "extra scene %s: %s\n", extraName.c_str(), extraErr.c_str());
+            }
+        }
+        std::fprintf(stderr, "scene %s: %zu draws, %zu items, %zu lights\n", sceneName.c_str(), engine.sceneDraws(), engine.sceneItems(), engine.sceneLights());
+    }
 
     // objects
     std::string objectSet = sceneName;

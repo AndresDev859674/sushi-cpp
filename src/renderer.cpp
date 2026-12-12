@@ -138,21 +138,22 @@ const char* kBaseNames[] = {"tBase",    "tBaseMap", "tDiffuse",  "tBaseColor", "
                             "tBaseTex", "tBaseMap1", "tDetailmap", "tEmissive",  "tBaseSpecShift"};
 
 int findBaseSlot(const ShaderHeader& h) {
+    // Sushi shader-header texture records are (source, name); match name.
     for (size_t slot = 0; slot < h.textures.size(); ++slot) {
-        std::string n = lower(h.textures[slot].first);
+        std::string n = lower(h.textures[slot].second);
         std::string shortn = n; size_t ns = shortn.rfind("::"); if (ns != std::string::npos) shortn = shortn.substr(ns + 2);
         for (const char* base : kBaseNames)
             if (n == lower(base) || shortn == lower(base)) return int(slot);
     }
     for (size_t slot = 0; slot < h.textures.size(); ++slot)
-        if (lower(h.textures[slot].first).find("base") != std::string::npos) return int(slot);
+        if (lower(h.textures[slot].second).find("base") != std::string::npos) return int(slot);
     if (!h.textures.empty()) return 0;
     return -1;
 }
 
 int findSlotNames(const ShaderHeader& h, const std::vector<const char*>& wantNames) {
     for (size_t slot = 0; slot < h.textures.size(); ++slot) {
-        const std::string n = lower(h.textures[slot].first);
+        const std::string n = lower(h.textures[slot].second);
         // match against unqualified name after `::` too
         std::string shortn = n;
         size_t ns = shortn.rfind("::");
@@ -160,7 +161,7 @@ int findSlotNames(const ShaderHeader& h, const std::vector<const char*>& wantNam
         for (const char* want : wantNames) { std::string w=lower(want); if (n == w || shortn == w) return int(slot); }
     }
     for (size_t slot = 0; slot < h.textures.size(); ++slot) {
-        std::string n = lower(h.textures[slot].first);
+        std::string n = lower(h.textures[slot].second);
         for (const char* want : wantNames) { std::string w=lower(want); if (n.find(w) != std::string::npos) return int(slot); }
     }
     return -1;
@@ -171,6 +172,11 @@ int findLightmapSlot(const ShaderHeader& h) {
 }
 int findBumpSlot(const ShaderHeader& h) {
     return findSlotNames(h, {"tBump", "tBumpMap", "tNormal", "tNormalMap", "tNormalBump", "tDetailNormals", "tNoiseBump", "tPuddleNormals"});
+}
+
+int findCubeSlot(const ShaderHeader& h) {
+    return findSlotNames(h, {"tCubeEnv", "tCubeMap", "tCube", "tEnvironment", "tEnvironment2", "tReflection", "tReflCubemap1", "tReflectionCubemap",
+                             "tReflCubemap", "tReflCubemap2", "tRefraction", "tRefractionCube", "tSpectral", "tSpectralCube"});
 }
 
 glm::vec3 paramVec(const std::vector<Edited>& params, const std::string& name, glm::vec3 or_, float time) {
@@ -279,6 +285,7 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
     int baseSlot = findBaseSlot(m.header);
     int lightSlot = findLightmapSlot(m.header);
     int bumpSlot = findBumpSlot(m.header);
+    int cubeSlot = findCubeSlot(m.header);
 
     int slots[100];
     for (int k = 0; k < 100; ++k) slots[k] = 0;
@@ -304,6 +311,7 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
                     if (baseSlot >= 0 && baseSlot < 64) d.baseTexIndex = texBound[baseSlot];
                     if (lightSlot >= 0 && lightSlot < 64) d.lightTexIndex = texBound[lightSlot];
                     if (bumpSlot >= 0 && bumpSlot < 64) d.bumpTexIndex = texBound[bumpSlot];
+                    if (cubeSlot >= 0 && cubeSlot < 64) d.cubeTexIndex = texBound[cubeSlot];
                     d.params = selectedParams;
                     out.push_back(d);
                 }
@@ -712,6 +720,50 @@ GLuint SushiEngine::uploadSushiTexture(const SushiTexture& t) {
 
 // ---------------- scene ----------------
 
+namespace {
+
+void patchU32(std::vector<uint8_t>& raw, size_t off, uint32_t add) {
+    if (raw.size() < off + 4) return;
+    uint32_t v; std::memcpy(&v, raw.data() + off, 4); v += add; std::memcpy(raw.data() + off, &v, 4);
+}
+
+// Append `src` scene into `dst`, reindexing draws/geometry/shaders/textures.
+void mergeSceneFile(SceneFile& dstSf, SceneFile& srcSf) {
+    Scene& dst = dstSf.scene;
+    Scene& src = srcSf.scene;
+    uint32_t shaderOffset = uint32_t(dstSf.shaders.size());
+    uint32_t drawOffset   = uint32_t(dst.draws.size());
+    uint32_t geomOffset   = uint32_t(dst.geometry.size());
+    uint32_t texOffset    = uint32_t(dstSf.textures.size());
+
+    // geometry references shader; shader appended
+    for (Geometry& g : src.geometry) { patchU32(g.raw, 1, shaderOffset); }
+    // draws reference geometry + scene textures
+    for (Draw& d : src.draws) {
+        patchU32(d.raw, 0, geomOffset);
+        for (size_t slot = 0; slot < 64; ++slot) {
+            size_t off = 4 + slot * 4;
+            if (d.raw.size() < off + 4) break;
+            int32_t v; std::memcpy(&v, d.raw.data() + off, 4);
+            if (v >= 0) { v += int32_t(texOffset); std::memcpy(d.raw.data() + off, &v, 4); }
+        }
+    }
+    // items reference draws
+    std::vector<Group> extraGroups = src.groups;
+    for (Group& grp : extraGroups)
+        for (Item5& it : grp.items) it.v[0] += drawOffset;
+
+    dst.geometry.insert(dst.geometry.end(), src.geometry.begin(), src.geometry.end());
+    dst.draws.insert(dst.draws.end(), src.draws.begin(), src.draws.end());
+    dst.groups.insert(dst.groups.end(), extraGroups.begin(), extraGroups.end());
+    dstSf.shaders.insert(dstSf.shaders.end(), srcSf.shaders.begin(), srcSf.shaders.end());
+    dstSf.textures.insert(dstSf.textures.end(), srcSf.textures.begin(), srcSf.textures.end());
+    dstSf.textures182.insert(dstSf.textures182.end(), srcSf.textures182.begin(), srcSf.textures182.end());
+    dst.lights.insert(dst.lights.end(), src.lights.begin(), src.lights.end());
+}
+
+}  // namespace
+
 gl::Mesh* SushiEngine::sceneMesh(size_t geom, size_t vb) {
     uint64_t key = (uint64_t(geom) << 32) | uint64_t(vb);
     auto it = sceneMeshCache_.find(key);
@@ -744,6 +796,24 @@ bool SushiEngine::loadScene(Archive& arc, const std::string& name, std::string& 
     sceneLoaded_ = true;
     sceneName_ = name;
 
+    rebuildSceneResources();
+    return true;
+}
+
+bool SushiEngine::loadSceneExtra(Archive& arc, const std::string& name, std::string& err) {
+    if (name.empty()) return true;
+    std::string path = "Scenes/" + name + ".ati";
+    const std::vector<uint8_t>* data = arc.get(path);
+    if (!data) { err = "no scene " + name; return false; }
+    SceneFile extra;
+    try { extra = readSceneFile(*data); }
+    catch (const std::exception& e) { err = name + ": " + e.what(); return false; }
+    mergeSceneFile(sceneFile_, extra);
+    rebuildSceneResources();
+    return true;
+}
+
+void SushiEngine::rebuildSceneResources() {
     std::vector<long> sceneTexIds(sceneFile_.textures.size(), -1);
     for (size_t i = 0; i < sceneFile_.textures.size(); ++i) {
         const RawTextureEntry& raw = sceneFile_.textures[i];
@@ -789,10 +859,7 @@ bool SushiEngine::loadScene(Archive& arc, const std::string& name, std::string& 
             sceneItems_.push_back(si);
         }
     }
-
-    // scene bounds for shadow framing
     sceneCenter = glm::vec3(0.0f);
-    return true;
 }
 
 // ---------------- objects ----------------
@@ -1069,6 +1136,7 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         prog.set1i("u_shadow", 1);
         prog.set1i("u_lightmap", 2);
         prog.set1i("u_bump", 3);
+        prog.set1i("u_cube", 4);
         prog.set3f("u_emissive", glm::vec3(0.0f));
         prog.set1f("u_opacity", 1.0f);
     }
@@ -1082,13 +1150,14 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             prog.setMat4("u_mvp", viewProj * call.model);
             prog.setMat4("u_model", call.model);
             prog.set1i("u_skinned", call.skinned ? 1 : 0);
-            prog.set3f("u_base_color", call.fullBright ? call.baseColor * 2.0f : call.baseColor);
+            prog.set3f("u_base_color", call.fullBright ? call.baseColor * 0.5f : call.baseColor);   // original oBaseFullBrightSk ToneMapHDRColor(cBase*2) = cBase*0.5
             prog.set3f("u_specular_color", call.specularColor);
             prog.set1f("u_shininess", call.shininess);
             prog.set1f("u_opacity", call.opacity);
             prog.set1i("u_texture_set", call.baseTexture ? 1 : 0);
             prog.set1i("u_lightmap_set", call.lightmapTexture ? 1 : 0);
             prog.set1i("u_bump_set", call.bumpTexture ? 1 : 0);
+            prog.set1i("u_cube_set", call.cubeTexture ? 1 : 0);
             prog.set1f("u_bump_scale", call.bumpScale);
             prog.set3f("u_emissive", call.emissive);
             if (call.fullBright) {   // original `oBaseFullBrightSk`: no lights, base * 2 + glow
@@ -1122,6 +1191,11 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             glBindTexture(GL_TEXTURE_2D, call.lightmapTexture ? call.lightmapTexture : blankTexture_);
             if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_2D, call.bumpTexture ? call.bumpTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE4);
+            // bind cube map; blank fallback keeps samplerCube valid on legacy drivers
+            GLuint cubeTex = call.cubeTexture;
+            // if no cube map bound, bind nothing; u_cube_set=0 means it's not sampled.
+            if (cubeTex) glBindTexture(GL_TEXTURE_CUBE_MAP, cubeTex);
             if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
         }
         call.mesh->draw(call.start, call.count);
@@ -1264,6 +1338,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 // lightmap + bump
                 if (sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()) call.lightmapTexture = model.textures[size_t(sub.lightTexIndex)];
                 if (sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()) call.bumpTexture = model.textures[size_t(sub.bumpTexIndex)];
+                if (sub.cubeTexIndex >= 0 && size_t(sub.cubeTexIndex) < model.textures.size()) call.cubeTexture = model.textures[size_t(sub.cubeTexIndex)];
                 if (fullBright) {
                     // original oBaseFullBrightSk `fGlowAmount` output alpha
                     call.opacity = meshEditedFloat(mesh, sub.params, {"fGlowAmount"}, call.opacity, local);

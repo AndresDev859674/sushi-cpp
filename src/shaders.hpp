@@ -118,8 +118,10 @@ uniform sampler2D u_base;
 uniform sampler2D u_shadow;
 uniform sampler2D u_lightmap;
 uniform sampler2D u_bump;
+uniform samplerCube u_cube;
 uniform int   u_lightmap_set;
 uniform int   u_bump_set;
+uniform int   u_cube_set;
 uniform float u_bump_scale;
 uniform vec3 u_base_color;
 uniform vec3 u_ambient;
@@ -211,6 +213,13 @@ void main() {
     if (diff > 0.0) spec = pow(max(dot(n, h), 0.0), max(u_shininess, 1.0)) * spot * attenuation;
     float shadow = shadowFactor(v_shadow_coord);
     vec3 lit = u_ambient + (u_light_color * diff + u_specular_color * spec) * shadow;
+    if (u_cube_set == 1) {
+        // original `SiReflect`: normalize(2*dot(viewVec,n)*n - viewVec); sample cube map
+        vec3 viewVec = normalize(u_camera_pos - v_world_pos);
+        vec3 refl = normalize(2.0 * dot(viewVec, n) * n - viewVec);
+        vec3 env = textureCube(u_cube, refl).rgb;
+        lit += env * u_specular_color;   // simplified environment reflection; shader-specific Fresnel omitted
+    }
     if (u_lightmap_set == 1) {
         vec2 lm_uv = vec2(v_texcoord.x, 1.0 - v_texcoord.y);
         vec3 lm = texture2D(u_lightmap, lm_uv).rgb;
