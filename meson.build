@@ -57,6 +57,10 @@ sushi_sources = files(
   'shaders/includes/si_obj_amb_light.c',
   'shaders/includes/si_filter.c',
   'shaders/includes/si_depth_of_field.c',
+  'shaders/toyshop/includes/hdr_lightmap.c',
+  'shaders/toyshop/includes/fog.c',
+  'shaders/toyshop/includes/normal.c',
+  'shaders/toyshop/includes/reflection.c',
   'shaders/registry/shader_mode_glsl.c',
   # Shader source builders.
   'shaders/common/scene_vertex.cpp',
@@ -78,6 +82,11 @@ sushi_sources = files(
   'shaders/demos/legacy/reflections.cpp',
   'shaders/demos/legacy/lamps.cpp',
   'shaders/demos/legacy/light_cone.cpp',
+  # Toy Shop shader modules.
+  'shaders/toyshop/g_wireframe.cpp',
+  'shaders/toyshop/o_base_lightmap.cpp',
+  'shaders/toyshop/o_street_puddles.cpp',
+  'shaders/toyshop/o_sidewalk_refl.cpp',
 )
 
 if get_option('loading_screen')

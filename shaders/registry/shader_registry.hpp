@@ -25,4 +25,8 @@ struct ShaderNameFlags {
 ShaderClassification classifyShader(const std::string& shaderName);
 ShaderNameFlags shaderNameFlags(const std::string& shaderName);
 
+// Modes whose pass states (alpha test, wireframe, blend) are read from the
+// original shader source at runtime.
+bool usesMaterialHints(ShaderMode mode);
+
 }  // namespace sushi::shaders

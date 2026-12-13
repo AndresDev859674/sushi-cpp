@@ -63,7 +63,7 @@ DEMOS: dict[str, Demo] = {
     "bacteria": Demo(
         name="bacteria",
         installer="ATI-9700-Bacteria-SS-v1.1.exe",
-        url="https://web.archive.org/web/20061206121703*/http://www2.ati.com:80/misc/demos/ATI-9700-Bacteria-SS-v1.1.exe",
+        url=WAYBACK + "ATI-9700-Bacteria-SS-v1.1.exe",
         assets=["Sushi.ati"],
     ),
 }

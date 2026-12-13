@@ -182,6 +182,10 @@ void testShaderModes() {
     CHECK(shaderModeForName("ToyShop/oLampLightBulbSk.ssh") == ShaderMode::LampBulb, "lamp bulb mode");
     CHECK(shaderModeForName("ToyShop/oLampGlass.ssh") == ShaderMode::EnvGlass, "lamp glass env mode");
     CHECK(shaderModeForName("Rhino/rTable.ssh") == ShaderMode::TableReflection, "rTable reflection mode");
+    CHECK(shaderModeForName("ToyShop/oBaseBumpSpecClipLightMapSk.ssh") == ShaderMode::ToyShopBase, "Toy Shop base/lightmap family");
+    CHECK(shaderModeForName("ToyShop/oStreetPuddlesSk.ssh") == ShaderMode::ToyShopPuddles, "street puddles mode");
+    CHECK(shaderModeForName("ToyShop/oSidewalkRefl.ssh") == ShaderMode::ToyShopSidewalk, "sidewalk reflection mode");
+    CHECK(shaderModeForName("ToyShop/gWireFrame.ssh") == ShaderMode::WireFrame, "wireframe mode");
     CHECK(shaderModeForName("Unknown.ssh") == ShaderMode::Generic, "unknown shader falls back");
     CHECK(particles::shaderKindForName("ToyShop/pBBVerticalSplashLit_ObjAmb.ssh") == particles::ShaderKind::Splash, "splash particle program");
     CHECK(particles::shaderKindForName("ToyShop/pBBVerticalSplashLit_Additive.ssh") == particles::ShaderKind::SplashAdditive, "additive splash program");

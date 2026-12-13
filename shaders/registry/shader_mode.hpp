@@ -27,6 +27,10 @@ enum class ShaderMode : int {
     LampBulb = 16,           // oLampLightBulbSk
     LightCone = 17,          // oLightConeSk
     LightConeAngled = 18,    // oLightConeAngledSk / rain variants
+    WireFrame = 19,          // ToyShop/gWireFrame.ssh
+    ToyShopBase = 20,        // oBase*LightMap*.ssh family
+    ToyShopPuddles = 21,     // oStreetPuddlesSk.ssh
+    ToyShopSidewalk = 22,    // oSidewalkRefl.ssh
 };
 
 // Exact original shader-file leaf name -> backport mode. Unknown shaders fall

@@ -12,6 +12,7 @@ std::string sceneVertex(int maxBones) {
 attribute vec3 a_position;
 attribute vec3 a_normal;
 attribute vec2 a_texcoord;
+attribute vec2 a_texcoord1;
 attribute vec4 a_blendweight;
 attribute vec4 a_blendindices;
 attribute vec4 a_color;
@@ -26,6 +27,7 @@ uniform mat4 u_shadow_matrix;
 uniform int  u_shadow_enabled;
 
 varying vec2 v_texcoord;
+varying vec2 v_texcoord1;
 varying vec3 v_normal;
 varying vec3 v_world_pos;
 varying vec3 v_tangent;
@@ -78,6 +80,7 @@ void main() {
     gl_Position = u_mvp * local_pos;
     // u_mvp = viewProj * u_model for plain meshes; skinning happens in object space first
     v_texcoord = a_texcoord;
+    v_texcoord1 = a_texcoord1;
     mat3 normal_mat = mat3(u_model[0].xyz, u_model[1].xyz, u_model[2].xyz);
     v_normal = normal_mat * local_normal;
     v_tangent = normal_mat * local_tangent;

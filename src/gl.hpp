@@ -50,7 +50,7 @@ private:
 };
 
 // --- canonical vertex + mesh ---
-// stride 104 bytes
+// stride 112 bytes
 struct CanonicalVertex {
     float pos[3];     // 0
     float normal[3];  // 12
@@ -60,8 +60,9 @@ struct CanonicalVertex {
     float color[4];   // 64
     float tangent[3]; // 80
     float binormal[3];// 92
+    float uv1[2];     // 104 secondary UV (lightmap/opacity)
 };
-constexpr int kCanonicalStride = 12 + 12 + 8 + 16 + 16 + 16 + 12 + 12;  // 104
+constexpr int kCanonicalStride = 12 + 12 + 8 + 16 + 16 + 16 + 12 + 12 + 8;  // 112
 
 class Mesh {
 public:
@@ -94,6 +95,7 @@ constexpr int kAttrBlendIndices = 4;
 constexpr int kAttrColor = 5;
 constexpr int kAttrTangent = 6;
 constexpr int kAttrBinormal = 7;
+constexpr int kAttrTexcoord1 = 10;
 
 // --- texture ---
 class Texture {

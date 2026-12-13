@@ -26,6 +26,10 @@ extern "C" {
 #define SUSHI_SHADER_LAMP_BULB 16
 #define SUSHI_SHADER_LIGHT_CONE 17
 #define SUSHI_SHADER_LIGHT_CONE_ANGLED 18
+#define SUSHI_SHADER_WIRE_FRAME 19
+#define SUSHI_SHADER_TOYSHOP_BASE 20
+#define SUSHI_SHADER_TOYSHOP_PUDDLES 21
+#define SUSHI_SHADER_TOYSHOP_SIDEWALK 22
 
 /* GLSL `#define` block injected into the scene fragment shader. */
 const char* sushi_shader_mode_defines(void);

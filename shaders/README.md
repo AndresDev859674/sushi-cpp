@@ -26,6 +26,7 @@ shaders/
 │   ├── shader_hints.*      `--dynamic` archive metadata scan
 │   └── shader_registry.*   facade used by the renderer
 ├── demos/legacy/    per-mode GLSL backports moved out of shaders.hpp
+├── toyshop/         Toy Shop shader modules + includes/ helpers
 ├── global/          Shaders/Global inventory (catalogued, not implemented)
 └── subsurface/      Shaders/Subsurface inventory (one shader per future task)
 ```
@@ -38,5 +39,10 @@ shaders/
   code.
 - `--dynamic` reads archive metadata hints only; it does not transpile
   `.ssh`/`.shl` sources or claim unsupported variants/passes.
+- Toy Shop modules in `toyshop/` implement the HDR lightmap decode/tone map,
+  fog, alpha-test/blend pass states, wireframe fills, and approximate
+  reflection modulation. They are not a full port of every Toy Shop pass:
+  multi-UV lightmap coordinates, the script-driven `cReflection` target,
+  droplet simulation targets, and object-ambient lighting remain pending.
 - `global/` and `subsurface/` contain inventory documentation only. Original
   shader sources are not in this repository, so no translation is claimed.

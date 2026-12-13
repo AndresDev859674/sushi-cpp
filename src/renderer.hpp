@@ -38,6 +38,8 @@ struct SubDraw {
     int lightTexIndex = -1;// mesh texture bound to lightmap shader slot; -1 none
     int bumpTexIndex = -1; // mesh texture bound to bump/normal shader slot; -1 none
     int cubeTexIndex = -1; // mesh texture bound to environment cube slot; -1 none
+    int glossTexIndex = -1;// mesh texture bound to gloss/specular shader slot; -1 none
+    int puddleTexIndex = -1;// mesh texture bound to puddle mask shader slot; -1 none
     std::vector<Edited> params;   // per-draw `Edited` shader-parameter selections (op3)
     int vbSlot = 0;        // which per-stream-array set (op4 a)
     int ibSlot = 0;        // which index buffer
@@ -54,6 +56,16 @@ bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::Canon
 bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
                                  std::vector<gl::CanonicalVertex>& verts, std::vector<uint32_t>& indicesOut);
 
+struct DrawLight {
+    glm::vec4 pos{0.0f};         // xyz position, w = 1/range (0 = unlimited)
+    glm::vec4 color{0.0f};       // rgb = color * intensity * 0.5
+    glm::vec4 params{0.0f};      // x=cone degrees, y=inner degrees, z=cosOuter, w=cosInner
+    glm::vec4 dir{0.0f};         // xyz direction, w = extra
+    glm::vec4 components{0.0f};  // x=diffuse mask, y=specular mask, z=cosOuter, w=cosInner
+    glm::vec3 diffuseColor{0.0f};
+    glm::vec3 specularColor{0.0f};
+};
+
 struct DrawCall {
     gl::Mesh* mesh = nullptr;
     uint32_t start = 0;
@@ -65,8 +77,14 @@ struct DrawCall {
     GLuint lightmapTexture = 0;
     GLuint bumpTexture = 0;
     GLuint cubeTexture = 0;
+    GLuint glossTexture = 0;
+    GLuint puddleTexture = 0;
     bool transparent = false;
     bool fullBright = false;   // original shaders marked no-lighting (e.g. oBaseFullBrightSk)
+    bool wireframe = false;    // original pass FillMode Wireframe
+    bool alphaTest = false;    // original pass AlphaTest TRUE
+    float alphaRef = 0.0f;     // alpha-test reference value
+    bool noZWrite = false;     // original pass Z Write(FALSE)
     ShaderMode shaderMode = ShaderMode::Generic;   // exact shader backport when known
     glm::vec3 baseColor{1.0f};
     glm::vec3 specularColor{1.0f};
@@ -80,6 +98,8 @@ struct DrawCall {
     float opacity = 1.0f;
     bool castsShadow = true;
     bool additiveBlend = false;   // original Src(SrcAlpha) Dest(One)
+    int lightCount = 0;          // object-ambient lights affecting this draw
+    DrawLight lights[3];
 };
 
 class SushiEngine {
@@ -129,7 +149,9 @@ public:
 
     using ShaderHints = shaders::ShaderHints;
     std::unordered_map<std::string, ShaderHints> shaderHints_;
+    std::unordered_map<std::string, ShaderHints> materialHints_;
     ShaderHints dynamicShaderHints(Archive& arc, const std::string& shaderName);
+    ShaderHints materialHints(Archive& arc, const std::string& shaderName);
     Archive* dynamicArc_ = nullptr;
     float sceneRadius = 1000.0f;
     glm::vec3 sceneCenter{0.0f};
@@ -167,6 +189,8 @@ private:
     std::vector<GLuint> sceneLightTex_;               // per draw: lightmap slot
     std::vector<GLuint> sceneBumpTex_;                // per draw: bump slot
     std::vector<GLuint> sceneCubeTex_;                // per draw: cube slot
+    std::vector<GLuint> sceneGlossTex_;               // per draw: gloss/specular slot
+    std::vector<GLuint> scenePuddleTex_;              // per draw: puddle mask slot
 
     struct Model {
         std::string name;
@@ -174,6 +198,7 @@ private:
         std::vector<std::vector<SubDraw>> subdraws;   // per mesh
         std::vector<GLuint> textures;                 // per mesh-texture
         glm::vec3 center{0.0f};
+        float radius = 0.0f;      // bounding-sphere radius from the object bounds
         bool morph = false;       // original animation-supplied morph meshes
     };
     struct Instance {
@@ -260,6 +285,8 @@ private:
 
     bool pickShadowLight(float time, glm::vec3& pos, glm::vec3& dir, float& range) const;
     void sceneLighting(float time, glm::vec3& lightDirOut, glm::vec3& lightColorOut, glm::vec3& ambientOut);
+    void preloadMaterialHints(Archive& arc);
+    void assignDrawLights(DrawCall& call, const glm::vec3& center, float radius) const;
 };
 
 }  // namespace sushi

@@ -209,6 +209,7 @@ bool Program::build(const std::string& vsSource, const std::string& fsSource, co
             pfnBindAttribLocation(prog, 2, "a_color");   // fullscreen overlay
         pfnBindAttribLocation(prog, kAttrTangent, "a_tangent");
         pfnBindAttribLocation(prog, kAttrBinormal, "a_binormal");
+        pfnBindAttribLocation(prog, kAttrTexcoord1, "a_texcoord1");
         pfnBindAttribLocation(prog, 8, "a_size");
         pfnBindAttribLocation(prog, 9, "a_texframe");
         pfnBindAttribLocation(prog, 6, "a_velocity");
@@ -330,10 +331,13 @@ void bindCanonicalAttribs() {
     pfnEnableVertexAttribArray(kAttrTangent);
     pfnVertexAttribPointer(kAttrBinormal, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(92));
     pfnEnableVertexAttribArray(kAttrBinormal);
+    pfnVertexAttribPointer(kAttrTexcoord1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(104));
+    pfnEnableVertexAttribArray(kAttrTexcoord1);
 }
 
 void unbindCanonicalAttribs() {
     for (int i = 0; i < 8; ++i) pfnDisableVertexAttribArray(i);
+    pfnDisableVertexAttribArray(kAttrTexcoord1);
 }
 
 }  // namespace

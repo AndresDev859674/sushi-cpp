@@ -3,6 +3,11 @@
 #include "../demos/legacy/mode_fragments.hpp"
 #include "../includes/si_math.h"
 #include "../registry/shader_mode_glsl.h"
+#include "../toyshop/includes/fog.h"
+#include "../toyshop/includes/hdr_lightmap.h"
+#include "../toyshop/includes/normal.h"
+#include "../toyshop/includes/reflection.h"
+#include "../toyshop/shader_modules.hpp"
 
 namespace sushi::shaders {
 
@@ -43,10 +48,27 @@ uniform vec3  u_reflection_tint;
 uniform vec2  u_resolution;
 uniform int   u_shader_mode;   // ShaderMode exact backport selector
 uniform float u_time;
+
+uniform sampler2D u_gloss;
+uniform sampler2D u_puddle;
+uniform int   u_gloss_set;
+uniform int   u_puddle_set;
+uniform int   u_alpha_test;
+uniform float u_alpha_ref;
+
+uniform int   u_light_count;
+uniform vec4  u_obj_light_pos[3];         // xyz position, w = 1/range
+uniform vec4  u_obj_light_color[3];       // rgb color * intensity * 0.5
+uniform vec4  u_obj_light_params[3];      // cone, inner, cosOuter, cosInner
+uniform vec4  u_obj_light_dir[3];         // xyz direction, w = extra
+uniform vec4  u_obj_light_components[3];  // diffuse mask, specular mask, cosOuter, cosInner
+uniform vec3  u_obj_light_diffuse[3];
+uniform vec3  u_obj_light_specular[3];
 )GLSL";
 
 const char* kSceneFragmentVaryings = R"GLSL(
 varying vec2 v_texcoord;
+varying vec2 v_texcoord1;
 varying vec3 v_normal;
 varying vec3 v_world_pos;
 varying vec3 v_tangent;
@@ -59,6 +81,7 @@ const char* kSceneFragmentMain = R"GLSL(
 void main() {
     // ===================== faithful shader-specific backports =====================
     vec2 earlyUv = sushiUv();
+    vec2 lightUv = vec2(v_texcoord1.x, 1.0 - v_texcoord1.y);
 
     if (u_shader_mode == SUSHI_SHADER_SOLID_COLOR) { gl_FragColor = sushiShadeSolidColor(earlyUv); return; }
     if (u_shader_mode == SUSHI_SHADER_FULL_BRIGHT) { gl_FragColor = sushiShadeFullBright(earlyUv); return; }
@@ -78,6 +101,26 @@ void main() {
     if (u_shader_mode == SUSHI_SHADER_FLOOR_REFLECTION) { gl_FragColor = sushiShadePlanarReflection(earlyUv, false); return; }
     if (u_shader_mode == SUSHI_SHADER_TABLE_REFLECTION) { gl_FragColor = sushiShadePlanarReflection(earlyUv, true); return; }
     if (u_shader_mode == SUSHI_SHADER_UNLIT_ADD) { gl_FragColor = sushiShadeUnlitAdd(earlyUv); return; }
+    if (u_shader_mode == SUSHI_SHADER_WIRE_FRAME) {
+        vec4 c = sushiShadeWireFrame(earlyUv);
+        if (u_alpha_test == 1 && !(c.a > u_alpha_ref)) discard;
+        gl_FragColor = c; return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_TOYSHOP_BASE) {
+        vec4 c = sushiShadeToyShopBase(earlyUv);
+        if (u_alpha_test == 1 && !(c.a > u_alpha_ref)) discard;
+        gl_FragColor = c; return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_TOYSHOP_PUDDLES) {
+        vec4 c = sushiShadeStreetPuddles(earlyUv);
+        if (u_alpha_test == 1 && !(c.a > u_alpha_ref)) discard;
+        gl_FragColor = c; return;
+    }
+    if (u_shader_mode == SUSHI_SHADER_TOYSHOP_SIDEWALK) {
+        vec4 c = sushiShadeSidewalkRefl(earlyUv);
+        if (u_alpha_test == 1 && !(c.a > u_alpha_ref)) discard;
+        gl_FragColor = c; return;
+    }
 
     vec3 n = normalize(v_normal);
     if (u_bump_set == 1) {
@@ -99,26 +142,32 @@ void main() {
         vec3 B = length(v_binormal) > 0.0001 ? normalize(v_binormal) : vec3(0.0, 1.0, 0.0);
         n = normalize(T * tn.x + B * tn.y + n * tn.z);
     }
-    // two-sided lighting in simplified renderer (no winding-sensitive flip)
-    // light direction toward the light source
-    vec3 l;
-    float spot = 1.0;
-    float attenuation = 1.0;
-    if (u_light_positional == 1) {
-        vec3 toLight = u_light_pos - v_world_pos;
+    // Per-object ambient lights (SiObjAmbLight): the original stores half
+    // scale colors, so double the mask-weighted diffuse/specular terms here.
+    vec3 view_dir = normalize(u_camera_pos - v_world_pos);
+    vec3 accumDiffuse = vec3(0.0);
+    vec3 accumSpecular = vec3(0.0);
+    for (int li = 0; li < 3; ++li) {
+        if (li >= u_light_count) break;
+        vec3 lightPos = u_obj_light_pos[li].xyz;
+        vec3 toLight = lightPos - v_world_pos;
         float dist = length(toLight);
-        l = dist > 0.0001 ? toLight / dist : vec3(0.0, 1.0, 0.0);
-        if (u_light_range > 0.0) attenuation = clamp(1.0 - dist / u_light_range, 0.0, 1.0);
-        if (u_light_spot == 1) {
-            // direction light shines; -l is direction from light to this point
-            float spotDot = dot(normalize(u_light_dir), -l);
-            float cosOuter = cos(radians(u_light_cone * 0.5));
-            float cosInner = cos(radians(u_light_inner * 0.5));
-            float denom = cosInner - cosOuter;
-            spot = denom > 0.0001 ? clamp((spotDot - cosOuter) / denom, 0.0, 1.0) : (spotDot >= cosOuter ? 1.0 : 0.0);
+        vec3 L = dist > 1e-5 ? toLight / dist : vec3(0.0, 1.0, 0.0);
+        // SiObjAmbAttenuation: cone smoothstep * angular dropoff, no distance falloff.
+        float spot = 1.0;
+        if (u_obj_light_params[li].x > 0.0) {
+            float cosAngle = max(0.0, dot(-L, normalize(u_obj_light_dir[li].xyz)));
+            spot = u_obj_light_params[li].w > u_obj_light_params[li].z
+                 ? smoothstep(u_obj_light_params[li].z, u_obj_light_params[li].w, cosAngle)
+                 : (cosAngle >= u_obj_light_params[li].z ? 1.0 : 0.0);
+            spot *= pow(max(cosAngle, 0.0), u_obj_light_dir[li].w);
         }
-    } else l = normalize(-u_light_dir);
-    float diff = max(dot(n, l), 0.0) * spot * attenuation;
+        float ndl = max(dot(n, L), 0.0);
+        accumDiffuse += u_obj_light_diffuse[li] * 2.0 * ndl * spot * u_obj_light_components[li].x;
+        vec3 h = normalize(L + view_dir);
+        float spec = pow(max(dot(n, h), 0.0), max(u_shininess, 1.0));
+        accumSpecular += u_obj_light_specular[li] * 2.0 * spec * spot * u_obj_light_components[li].y;
+    }
     vec3 base = u_base_color * v_color.rgb;
     float alpha = u_opacity * v_color.a;
     if (u_texture_set == 1) {
@@ -129,12 +178,8 @@ void main() {
         base *= tex.rgb;
         alpha *= tex.a;
     }
-    vec3 view_dir = normalize(u_camera_pos - v_world_pos);
-    vec3 h = normalize(l + view_dir);
-    float spec = 0.0;
-    if (diff > 0.0) spec = pow(max(dot(n, h), 0.0), max(u_shininess, 1.0)) * spot * attenuation;
     float shadow = shadowFactor(v_shadow_coord);
-    vec3 lit = u_ambient + (u_light_color * diff + u_specular_color * spec) * shadow;
+    vec3 lit = u_ambient + (accumDiffuse + accumSpecular) * shadow;
     if (u_cube_set == 1) {
         // original `SiReflect`: normalize(2*dot(viewVec,n)*n - viewVec); sample cube map
         vec3 viewVec = normalize(u_camera_pos - v_world_pos);
@@ -143,9 +188,10 @@ void main() {
         lit += env * u_specular_color;   // simplified environment reflection; shader-specific Fresnel omitted
     }
     if (u_lightmap_set == 1) {
-        vec3 lm = texture2D(u_lightmap, earlyUv).rgb;
+        vec3 lm = texture2D(u_lightmap, lightUv).rgb;
         lit += lm;   // baked lightmap contribution in simplified renderer
     }
+    if (u_alpha_test == 1 && !(alpha > u_alpha_ref)) discard;
     gl_FragColor = vec4(base * lit + u_emissive, alpha);
 }
 )GLSL";
@@ -159,6 +205,14 @@ const std::string& sceneFragment() {
         s += sushi_shader_mode_defines();
         s += kSceneFragmentVaryings;
         s += sushi_si_math_snippet();
+        s += sushi_toyshop_hdr_lightmap_snippet();
+        s += sushi_toyshop_fog_snippet();
+        s += sushi_toyshop_normal_snippet();
+        s += sushi_toyshop_reflection_snippet();
+        s += toyshop::wireframeFragment();
+        s += toyshop::baseLightMapFragment();
+        s += toyshop::streetPuddlesFragment();
+        s += toyshop::sidewalkReflFragment();
         s += legacy::solidColorFragment();
         s += legacy::fullBrightFragment();
         s += legacy::gasSignFullBrightFragment();

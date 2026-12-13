@@ -24,4 +24,16 @@ ShaderNameFlags shaderNameFlags(const std::string& shaderName) {
     return f;
 }
 
+bool usesMaterialHints(ShaderMode mode) {
+    switch (mode) {
+        case ShaderMode::WireFrame:
+        case ShaderMode::ToyShopBase:
+        case ShaderMode::ToyShopPuddles:
+        case ShaderMode::ToyShopSidewalk:
+            return true;
+        default:
+            return false;
+    }
+}
+
 }  // namespace sushi::shaders

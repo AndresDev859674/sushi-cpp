@@ -233,9 +233,13 @@ struct SceneLightInfo {
     glm::vec3 color{1.0f};
     float intensity = 1.0f;
     bool spot = false;
+    bool limited = false;   // range matters (+0x24)
+    bool diffuse = true;    // +0x19b
+    bool specular = true;   // +0x19c
     float range = 1000.0f;
     float cone = 90.0f;    // full cone angle, degrees
     float inner = 45.0f;   // inner cone angle, degrees
+    float extra = 0.0f;    // number beside the first axis (+0x7b)
     bool always = false;
     bool objectAmbient = false;
 };
@@ -253,12 +257,35 @@ SceneLightInfo lightAt(const Light& l) {
     info.color = v3(0x36);
     info.intensity = f32(0x2e);
     info.spot = Reader::u32_at(r, 0x20) == 1;
+    info.limited = Reader::u32_at(r, 0x24) != 0;
+    info.diffuse = r[0x19b] != 0;
+    info.specular = r[0x19c] != 0;
     info.range = f32(0x32);
     info.cone = f32(0x53);
     info.inner = f32(0x5b);
+    info.extra = f32(0x7b);
     info.always = r[0x19d] == 1;
     info.objectAmbient = r[0x2a] == 1;
     return info;
+}
+
+// Light::reach from the original engine: how strongly a sphere is lit.
+float lightReach(const SceneLightInfo& l, const glm::vec3& center, float radius) {
+    if (glm::length(l.color) * l.intensity < 1e-6f) return 0.0f;
+    const glm::vec3 to = center - l.position;
+    const float distance = glm::length(to);
+    const float left = distance - radius;
+    float strength = 1.0f;
+    if (l.spot) {
+        if (left < 0.0f) return 1.0f;
+        const float angle = glm::degrees(std::acos(glm::clamp(glm::dot(to / std::max(distance, 1e-6f), l.direction), -1.0f, 1.0f)));
+        const float half = l.cone * 0.5f;
+        const float spread = glm::degrees(std::asin(glm::clamp(radius / std::max(left, 1e-6f), 0.0f, 1.0f)));
+        if (half + spread < angle) return 0.0f;
+        strength = 1.0f - glm::clamp((angle - spread) / std::max(half, 1e-6f), 0.0f, 1.0f);
+    }
+    if (l.limited && left >= l.range) return 0.0f;
+    return strength;
 }
 
 }  // namespace
@@ -290,6 +317,8 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
     int lightSlot = findLightmapSlot(m.header);
     int bumpSlot = findBumpSlot(m.header);
     int cubeSlot = findCubeSlot(m.header);
+    int glossSlot = findSlotNames(m.header, {"tSpec", "tSpecular", "tGloss"});
+    int puddleSlot = findSlotNames(m.header, {"tPuddleMap", "tPuddleMask"});
     int slots[100];
     for (int k = 0; k < 100; ++k) slots[k] = k;   // identity default; op1 overrides
     std::vector<Edited> selectedParams;
@@ -315,6 +344,8 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
                     if (lightSlot >= 0 && lightSlot < 64) d.lightTexIndex = texBound[lightSlot];
                     if (bumpSlot >= 0 && bumpSlot < 64) d.bumpTexIndex = texBound[bumpSlot];
                     if (cubeSlot >= 0 && cubeSlot < 64) d.cubeTexIndex = texBound[cubeSlot];
+                    if (glossSlot >= 0 && glossSlot < 64) d.glossTexIndex = texBound[glossSlot];
+                    if (puddleSlot >= 0 && puddleSlot < 64) d.puddleTexIndex = texBound[puddleSlot];
                     d.params = selectedParams;
                     out.push_back(d);
                 }
@@ -372,21 +403,29 @@ StreamSrc locateUv(const ShaderHeader& h, size_t streamIdx, const std::string& w
     const Stream& s = h.streams[streamIdx];
     size_t off = 0;
     bool anyUv = false; size_t anyOff = 0; uint32_t anyKind = 0;
-    std::string want = lower(wantName);
-    // prefer exact source match
-    for (const Element& e : s.elements) {
-        size_t cur = off; off += e.onDiskSize();
-        if (e.semantic().first != "texcoord") continue;
-        if (!anyUv) { anyUv = true; anyOff = cur; anyKind = e.kind; }
-        if (lower(e.source) == want) { r.off = cur; r.kind = e.kind; r.present = true; return r; }
+    const std::string want = lower(wantName);
+    // "UV(Opacity)" -> "opacity"; accept either the full form or the token.
+    std::string token = want;
+    size_t lp = token.find('(');
+    if (lp != std::string::npos) {
+        token = token.substr(lp + 1);
+        if (!token.empty() && token.back() == ')') token.pop_back();
     }
-    // then source containing Base
-    off = 0;
-    for (const Element& e : s.elements) {
-        size_t cur = off; off += e.onDiskSize();
-        if (e.semantic().first != "texcoord") continue;
-        if (lower(e.source).find("base") != std::string::npos) { r.off = cur; r.kind = e.kind; r.present = true; return r; }
-    }
+    auto scan = [&](bool exact, bool contains, const std::string& needle) -> bool {
+        off = 0;
+        for (const Element& e : s.elements) {
+            size_t cur = off; off += e.onDiskSize();
+            if (e.semantic().first != "texcoord") continue;
+            if (!anyUv) { anyUv = true; anyOff = cur; anyKind = e.kind; }
+            const std::string src = lower(e.source);
+            if (exact && (src == want || src == token)) { r.off = cur; r.kind = e.kind; r.present = true; return true; }
+            if (contains && src.find(needle) != std::string::npos) { r.off = cur; r.kind = e.kind; r.present = true; return true; }
+        }
+        return false;
+    };
+    if (scan(true, false, "")) return r;
+    if (scan(false, true, token)) return r;
+    if (token != "base" && scan(false, true, "base")) return r;
     if (anyUv) { r.off = anyOff; r.kind = anyKind; r.present = true; return r; }
     return r;
 }
@@ -413,6 +452,7 @@ bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::Canon
     if (!pos.present) return false;
     StreamSrc normal = locate(m.header, streamIdx, "normal", 0);
     StreamSrc uv = locateUv(m.header, streamIdx, "UV(Base)");
+    StreamSrc uv1 = locateUv(m.header, streamIdx, "UV(Opacity)");
     StreamSrc w = locate(m.header, streamIdx, "blendweight", 0);
     StreamSrc idx = locate(m.header, streamIdx, "blendindices", 0);
     StreamSrc color = locate(m.header, streamIdx, "color", 0);
@@ -433,6 +473,8 @@ bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::Canon
         readVec(v + pos.off, pos.kind, o.pos, 3);
         if (normal.present) readVec(v + normal.off, normal.kind, o.normal, 3);
         if (uv.present) readVec(v + uv.off, uv.kind, o.uv, 2);
+        if (uv1.present) readVec(v + uv1.off, uv1.kind, o.uv1, 2);
+        else { o.uv1[0] = o.uv[0]; o.uv1[1] = o.uv[1]; }
         o.w[0] = 1.0f; o.w[1] = o.w[2] = o.w[3] = 0.0f;
         o.idx[0] = o.idx[1] = o.idx[2] = o.idx[3] = 0.0f;
         o.color[0] = o.color[1] = o.color[2] = o.color[3] = 1.0f;
@@ -516,6 +558,9 @@ bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vb
             o.normal[2] = Reader::f32_at(v, size_t(normalOff) + 8);
         }
         if (uvOff >= 0) { o.uv[0] = Reader::f32_at(v, size_t(uvOff)); o.uv[1] = Reader::f32_at(v, size_t(uvOff) + 4); }
+        // Scene chunk stream elements do not expose the UV source names here,
+        // so the secondary UV falls back to the first until it is identified.
+        o.uv1[0] = o.uv[0]; o.uv1[1] = o.uv[1];
         o.w[0] = 1.0f; o.idx[0] = o.idx[1] = o.idx[2] = o.idx[3] = 0.0f;
         o.color[0] = o.color[1] = o.color[2] = o.color[3] = 1.0f;
         int colOff = baseColorOff >= 0 ? baseColorOff : vlightOff;
@@ -866,6 +911,7 @@ bool SushiEngine::loadScene(Archive& arc, const std::string& name, std::string& 
     sceneTexIds_.clear();
 
     rebuildSceneResources();
+    preloadMaterialHints(arc);
     return true;
 }
 
@@ -879,6 +925,7 @@ bool SushiEngine::loadSceneExtra(Archive& arc, const std::string& name, std::str
     catch (const std::exception& e) { err = name + ": " + e.what(); return false; }
     mergeSceneFile(sceneFile_, extra);
     rebuildSceneResources();
+    preloadMaterialHints(arc);
     return true;
 }
 
@@ -903,6 +950,8 @@ void SushiEngine::rebuildSceneResources() {
     sceneLightTex_.assign(scene_.draws.size(), 0);
     sceneBumpTex_.assign(scene_.draws.size(), 0);
     sceneCubeTex_.assign(scene_.draws.size(), 0);
+    sceneGlossTex_.assign(scene_.draws.size(), 0);
+    scenePuddleTex_.assign(scene_.draws.size(), 0);
     for (size_t di = 0; di < scene_.draws.size(); ++di) {
         const Draw& d = scene_.draws[di];
         size_t gi = d.geometry();
@@ -927,6 +976,10 @@ void SushiEngine::rebuildSceneResources() {
         if (bumpSlot >= 0 && size_t(bumpSlot) < slotTex.size()) sceneBumpTex_[di] = slotTex[size_t(bumpSlot)];
         int cubeSlot = findCubeSlot(sh.header);
         if (cubeSlot >= 0 && size_t(cubeSlot) < slotTex.size()) sceneCubeTex_[di] = slotTex[size_t(cubeSlot)];
+        int glossSlot = findSlotNames(sh.header, {"tSpec", "tSpecular", "tGloss"});
+        if (glossSlot >= 0 && size_t(glossSlot) < slotTex.size()) sceneGlossTex_[di] = slotTex[size_t(glossSlot)];
+        int puddleSlot = findSlotNames(sh.header, {"tPuddleMap", "tPuddleMask"});
+        if (puddleSlot >= 0 && size_t(puddleSlot) < slotTex.size()) scenePuddleTex_[di] = slotTex[size_t(puddleSlot)];
     }
 
     sceneItems_.clear();
@@ -1120,6 +1173,7 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
                 model->center = glm::vec3(Reader::f32_at(obj.bounds.data(), 24), Reader::f32_at(obj.bounds.data(), 28),
                                           Reader::f32_at(obj.bounds.data(), 32));
             }
+            if (obj.bounds.size() >= 40) model->radius = Reader::f32_at(obj.bounds.data(), 36);
             for (const Mesh& m : model->meshes) {
                 size_t saIdx = 0;
                 if (!m.streamMaps.empty() && !m.streamMaps[0].empty() && m.streamMaps[0][0] < m.streamArrays.size())
@@ -1149,7 +1203,85 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
         inst.reflect = line.find("NoReflect") == std::string::npos;
         instances_.push_back(std::move(inst));
     }
+    preloadMaterialHints(arc);
     return true;
+}
+
+void SushiEngine::preloadMaterialHints(Archive& arc) {
+    // The archive is released after loading, so read pass-state hints for the
+    // shaders that need them while it is still open. The cache is reused by
+    // collectCalls during rendering.
+    auto load = [&](const std::string& name) {
+        if (name.empty()) return;
+        if (!shaders::usesMaterialHints(shaders::classifyShader(name).mode)) return;
+        materialHints(arc, name);
+    };
+    for (const ShaderRec& sh : sceneFile_.shaders) {
+        std::string name = sh.raw.empty() ? "" : Reader::cstr(sh.raw.data(), sh.raw.size());
+        load(name);
+    }
+    for (const auto& model : models_)
+        for (const Mesh& m : model->meshes)
+            load(m.shader);
+}
+
+void SushiEngine::assignDrawLights(DrawCall& call, const glm::vec3& center, float radius) const {
+    // Mirror the original object-ambient selection: lights that reach the
+    // object's bounding sphere, in scene order, up to the three supported by
+    // the GLSL120 scene shader.
+    call.lightCount = 0;
+    for (const Light& l : scene_.lights) {
+        if (call.lightCount >= 3) break;
+        const SceneLightInfo info = lightAt(l);
+        if (!info.objectAmbient) continue;
+        if (!info.always && lightReach(info, center, radius) <= 0.0f) continue;
+        DrawLight& dl = call.lights[call.lightCount++];
+        const float invRange = info.range > 1e-4f ? 1.0f / info.range : 1e30f; // 1/range, as ObjectAmbientPos.w
+        const float cosOuter = std::cos(glm::radians(info.cone * 0.5f));
+        const float cosInner = std::cos(glm::radians(info.inner * 0.5f));
+        const float maskD = info.diffuse ? 1.0f : 0.0f;
+        const float maskS = info.specular ? 1.0f : 0.0f;
+        dl.pos = glm::vec4(info.position, invRange);
+        dl.color = glm::vec4(info.color * info.intensity * 0.5f, 0.0f);
+        dl.params = glm::vec4(info.cone, info.inner, cosOuter, cosInner);
+        dl.dir = glm::vec4(info.direction, info.extra);
+        dl.components = glm::vec4(maskD, maskS, cosOuter, cosInner);
+        dl.diffuseColor = info.color * (info.intensity * 0.5f * maskD);
+        dl.specularColor = info.color * (info.intensity * 0.5f * maskS);
+    }
+    if (call.lightCount != 0) return;
+
+    // No object-ambient light reaches this draw. Keep one fallback light so
+    // surfaces are not crushed to black, but scale it like the original.
+    SceneLightInfo fallback;
+    bool have = false;
+    float bestStrength = 0.0f;
+    for (const Light& l : scene_.lights) {
+        const SceneLightInfo info = lightAt(l);
+        if (info.objectAmbient) continue;
+        const float strength = glm::length(info.color) * info.intensity;
+        if (strength > bestStrength) { bestStrength = strength; fallback = info; have = true; }
+    }
+    if (!have) {
+        fallback.color = glm::vec3(1.0f);
+        fallback.intensity = 0.5f;
+        fallback.direction = glm::length(lightDir) > 1e-6f ? glm::normalize(lightDir) : glm::vec3(0, -1, 0);
+        fallback.position = sceneCenter - fallback.direction * sceneRadius;
+        fallback.range = sceneRadius * 4.0f;
+        fallback.cone = 90.0f;
+        fallback.inner = 45.0f;
+    }
+    DrawLight& dl = call.lights[call.lightCount++];
+    const float invRange = fallback.range > 1e-4f ? 1.0f / fallback.range : 1e30f;
+    const float cosOuter = std::cos(glm::radians(fallback.cone * 0.5f));
+    const float cosInner = std::cos(glm::radians(fallback.inner * 0.5f));
+    dl.pos = glm::vec4(fallback.position, invRange);
+    dl.color = glm::vec4(fallback.color * fallback.intensity * 0.5f, 0.0f);
+    dl.params = glm::vec4(fallback.cone, fallback.inner, cosOuter, cosInner);
+    dl.dir = glm::vec4(fallback.direction, fallback.extra);
+    dl.components = glm::vec4(fallback.diffuse ? 1.0f : 0.0f, fallback.specular ? 1.0f : 0.0f, cosOuter, cosInner);
+    dl.diffuseColor = fallback.color * (fallback.intensity * 0.5f * (fallback.diffuse ? 1.0f : 0.0f));
+    dl.specularColor = fallback.color * (fallback.intensity * 0.5f * (fallback.specular ? 1.0f : 0.0f));
 }
 
 // ---------------- GPU subdraw meshes ----------------
@@ -1215,12 +1347,12 @@ void SushiEngine::sceneLighting(float time, glm::vec3& lightDirOut, glm::vec3& l
     (void)time;
     lightDirOut = lightDir;
     if (glm::length(lightDirOut) > 1e-6f) lightDirOut = glm::normalize(lightDirOut); else lightDirOut = glm::vec3(0, -1, 0);
-    lightColorOut = lightColor;
+    // The original engine stores light colors at half scale (Light::shade).
+    lightColorOut = lightColor * 0.5f;
     ambientOut = ambient;
     lightPositional_ = false;
     lightSpot_ = false;
     if (!scene_.lights.empty()) {
-        // find first usable scene light; weak fills contribute ambient
         size_t chosen = scene_.lights.size();
         float chosenStrength = 0.0f;
         for (size_t i = 0; i < scene_.lights.size(); ++i) {
@@ -1231,7 +1363,7 @@ void SushiEngine::sceneLighting(float time, glm::vec3& lightDirOut, glm::vec3& l
         if (chosen < scene_.lights.size() && chosenStrength > 1e-4f) {
             const SceneLightInfo info = lightAt(scene_.lights[chosen]);
             lightDirOut = info.direction;
-            lightColorOut = info.color * info.intensity;
+            lightColorOut = info.color * info.intensity * 0.5f;
             lightPositional_ = true;
             lightSpot_ = info.spot;
             lightPos_ = info.position;
@@ -1239,18 +1371,6 @@ void SushiEngine::sceneLighting(float time, glm::vec3& lightDirOut, glm::vec3& l
             lightInner_ = info.inner > 0.0f ? info.inner : lightCone_ * 0.5f;
             lightRange_ = info.range > 1.0f ? info.range : 1e6f;
         }
-        // add weak fill from remaining lights
-        glm::vec3 extra(0.0f);
-        size_t n = scene_.lights.size();
-        if (n > 1) {
-            for (size_t i = 0; i < n; ++i) {
-                if (i == chosen) continue;
-                const SceneLightInfo li = lightAt(scene_.lights[i]);
-                extra += li.color * li.intensity * 0.05f;
-            }
-            extra /= float(n - 1);
-        }
-        ambientOut = glm::clamp(ambient + extra, glm::vec3(0.0f), glm::vec3(1.0f));
     }
 }
 
@@ -1276,8 +1396,19 @@ SushiEngine::ShaderHints SushiEngine::dynamicShaderHints(Archive& arc, const std
     const std::string key = lower(shaderName);
     auto it = shaderHints_.find(key);
     if (it != shaderHints_.end()) return it->second;
-    h = shaders::readShaderHints(arc, shaderName);
+    h = shaders::readShaderHints(arc, shaderName, true);
     shaderHints_[key] = h;
+    return h;
+}
+
+SushiEngine::ShaderHints SushiEngine::materialHints(Archive& arc, const std::string& shaderName) {
+    ShaderHints h;
+    if (shaderName.empty()) return h;
+    const std::string key = lower(shaderName);
+    auto it = materialHints_.find(key);
+    if (it != materialHints_.end()) return it->second;
+    h = shaders::readShaderHints(arc, shaderName);
+    materialHints_[key] = h;
     return h;
 }
 
@@ -1334,6 +1465,8 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         prog.set1i("u_bump", 3);
         prog.set1i("u_cube", 4);
         prog.set1i("u_reflection", 5);
+        prog.set1i("u_gloss", 6);
+        prog.set1i("u_puddle", 7);
         prog.set2f("u_resolution", float(renderWidth_), float(renderHeight_));
         prog.set1f("u_time", renderTime_);
         prog.set3f("u_emissive", glm::vec3(0.0f));
@@ -1354,6 +1487,18 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             prog.setMat4("u_model", call.model);
             prog.set1i("u_skinned", call.skinned ? 1 : 0);
             prog.set1i("u_shader_mode", int(call.shaderMode));
+            prog.set1i("u_light_count", call.lightCount);
+            for (int li = 0; li < 3; ++li) {
+                const DrawLight& dl = call.lights[li];
+                const std::string suffix = "[" + std::to_string(li) + "]";
+                prog.set4f(("u_obj_light_pos" + suffix).c_str(), dl.pos.x, dl.pos.y, dl.pos.z, dl.pos.w);
+                prog.set4f(("u_obj_light_color" + suffix).c_str(), dl.color.x, dl.color.y, dl.color.z, dl.color.w);
+                prog.set4f(("u_obj_light_params" + suffix).c_str(), dl.params.x, dl.params.y, dl.params.z, dl.params.w);
+                prog.set4f(("u_obj_light_dir" + suffix).c_str(), dl.dir.x, dl.dir.y, dl.dir.z, dl.dir.w);
+                prog.set4f(("u_obj_light_components" + suffix).c_str(), dl.components.x, dl.components.y, dl.components.z, dl.components.w);
+                prog.set3f(("u_obj_light_diffuse" + suffix).c_str(), dl.diffuseColor);
+                prog.set3f(("u_obj_light_specular" + suffix).c_str(), dl.specularColor);
+            }
             prog.set1i("u_reflection_set", call.reflectionTexture ? 1 : 0);
             prog.set1f("u_reflection_strength", call.reflectionStrength);
             prog.set3f("u_reflection_tint", call.reflectionTint);
@@ -1367,7 +1512,11 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             prog.set1i("u_texture_set", call.baseTexture ? 1 : 0);
             prog.set1i("u_lightmap_set", call.lightmapTexture ? 1 : 0);
             prog.set1i("u_bump_set", call.bumpTexture ? 1 : 0);
-            prog.set1i("u_cube_set", call.cubeTexture ? 1 : 0);
+            prog.set1i("u_cube_set", (call.cubeTexture && cubeTextureIds_.count(call.cubeTexture)) ? 1 : 0);
+            prog.set1i("u_gloss_set", call.glossTexture ? 1 : 0);
+            prog.set1i("u_puddle_set", call.puddleTexture ? 1 : 0);
+            prog.set1i("u_alpha_test", call.alphaTest ? 1 : 0);
+            prog.set1f("u_alpha_ref", call.alphaRef);
             prog.set1f("u_bump_scale", call.bumpScale);
             prog.set1i("u_bump_xy_scale", call.bumpXyScale ? 1 : 0);
             prog.set3f("u_emissive", call.emissive);
@@ -1404,14 +1553,22 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
             glBindTexture(GL_TEXTURE_2D, call.bumpTexture ? call.bumpTexture : blankTexture_);
             if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE5);
             glBindTexture(GL_TEXTURE_2D, call.reflectionTexture ? call.reflectionTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE6);
+            glBindTexture(GL_TEXTURE_2D, call.glossTexture ? call.glossTexture : blankTexture_);
+            if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE7);
+            glBindTexture(GL_TEXTURE_2D, call.puddleTexture ? call.puddleTexture : blankTexture_);
             if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE4);
             // bind cube map; blank fallback keeps samplerCube valid on legacy drivers
-            GLuint cubeTex = call.cubeTexture;
+            GLuint cubeTex = (call.cubeTexture && cubeTextureIds_.count(call.cubeTexture)) ? call.cubeTexture : 0;
             // if no cube map bound, bind nothing; u_cube_set=0 means it's not sampled.
             if (cubeTex) glBindTexture(GL_TEXTURE_CUBE_MAP, cubeTex);
             if (gl::pfnActiveTexture) gl::pfnActiveTexture(GL_TEXTURE0);
         }
+        if (call.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        if (call.noZWrite) glDepthMask(GL_FALSE);
         call.mesh->draw(call.start, call.count);
+        if (call.noZWrite) glDepthMask(GL_TRUE);
+        if (call.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         
     }
 }
@@ -1440,6 +1597,7 @@ static void blendCanonical(gl::CanonicalVertex& a, const gl::CanonicalVertex& b,
         a.binormal[k] = a.binormal[k] * inv + b.binormal[k] * t;
     }
     for (int k = 0; k < 2; ++k) a.uv[k] = a.uv[k] * inv + b.uv[k] * t;
+    for (int k = 0; k < 2; ++k) a.uv1[k] = a.uv1[k] * inv + b.uv1[k] * t;
     for (int k = 0; k < 4; ++k) a.color[k] = a.color[k] * inv + b.color[k] * t;
 }
 
@@ -1700,6 +1858,8 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
             call.lightmapTexture = it.draw < sceneLightTex_.size() ? sceneLightTex_[it.draw] : 0;
             call.bumpTexture = it.draw < sceneBumpTex_.size() ? sceneBumpTex_[it.draw] : 0;
             call.cubeTexture = it.draw < sceneCubeTex_.size() ? sceneCubeTex_[it.draw] : 0;
+            call.glossTexture = it.draw < sceneGlossTex_.size() ? sceneGlossTex_[it.draw] : 0;
+            call.puddleTexture = it.draw < scenePuddleTex_.size() ? scenePuddleTex_[it.draw] : 0;
             {
                 size_t shi = scene_.geometry[gi].shader();
                 if (shi < sceneFile_.shaders.size()) {
@@ -1714,6 +1874,16 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                         if (h.loaded) {
                             if (h.trans) call.transparent = true;
                             if (h.additive) { call.additiveBlend = true; call.transparent = true; }
+                        }
+                    }
+                    if (dynamicArc_ && shaders::usesMaterialHints(call.shaderMode)) {
+                        ShaderHints mh = materialHints(*dynamicArc_, shaderName);
+                        if (mh.loaded) {
+                            if (mh.alphaTest) { call.alphaTest = true; call.alphaRef = mh.alphaRef; }
+                            if (mh.wireframe) call.wireframe = true;
+                            if (mh.blend) call.transparent = true;
+                            if (mh.additive) { call.additiveBlend = true; call.transparent = true; }
+                            if (mh.noZWrite) call.noZWrite = true;
                         }
                     }
                     {
@@ -1732,6 +1902,15 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
             if (call.shaderMode == ShaderMode::SolidColor) {
                 call.baseColor = paramVec(d.params, "vColor", glm::vec3(0.8f), time);
                 call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
+            } else if (call.shaderMode == ShaderMode::WireFrame) {
+                call.wireframe = true;
+                call.baseColor = paramVec(d.params, "vColor", glm::vec3(1.0f), time);
+                call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
+            } else if (call.shaderMode == ShaderMode::ToyShopBase || call.shaderMode == ShaderMode::ToyShopPuddles
+                       || call.shaderMode == ShaderMode::ToyShopSidewalk) {
+                call.baseColor = glm::vec3(1.0f);
+                call.emissive = glm::vec3(0.0f);
+                call.opacity = paramFloat(d.params, "fGlowAmount", 0.0f, time);
             } else if (call.shaderMode == ShaderMode::EnvGlass || call.shaderMode == ShaderMode::LightCone || call.shaderMode == ShaderMode::LightConeAngled) {
                 call.transparent = true;
                 call.additiveBlend = (call.shaderMode == ShaderMode::LightCone || call.shaderMode == ShaderMode::LightConeAngled);
@@ -1754,6 +1933,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
             }
             call.start = it.start;
             call.count = it.count;
+            assignDrawLights(call, sceneCenter, sceneRadius);
             calls.push_back(call);
         }
     }
@@ -1908,6 +2088,16 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                         if (h.additive) { call.additiveBlend = true; call.transparent = true; }
                     }
                 }
+                if (dynamicArc_ && shaders::usesMaterialHints(shaderMode)) {
+                    ShaderHints mh = materialHints(*dynamicArc_, mesh.shader);
+                    if (mh.loaded) {
+                        if (mh.alphaTest) { call.alphaTest = true; call.alphaRef = mh.alphaRef; }
+                        if (mh.wireframe) call.wireframe = true;
+                        if (mh.blend) call.transparent = true;
+                        if (mh.additive) { call.additiveBlend = true; call.transparent = true; }
+                        if (mh.noZWrite) call.noZWrite = true;
+                    }
+                }
                 {
                     const shaders::ShaderNameFlags flags = shaders::shaderNameFlags(mesh.shader);
                     if (flags.transparent) call.transparent = true;
@@ -1932,6 +2122,8 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 if (sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()) call.lightmapTexture = model.textures[size_t(sub.lightTexIndex)];
                 if (sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()) call.bumpTexture = model.textures[size_t(sub.bumpTexIndex)];
                 if (sub.cubeTexIndex >= 0 && size_t(sub.cubeTexIndex) < model.textures.size()) call.cubeTexture = model.textures[size_t(sub.cubeTexIndex)];
+                if (sub.glossTexIndex >= 0 && size_t(sub.glossTexIndex) < model.textures.size()) call.glossTexture = model.textures[size_t(sub.glossTexIndex)];
+                if (sub.puddleTexIndex >= 0 && size_t(sub.puddleTexIndex) < model.textures.size()) call.puddleTexture = model.textures[size_t(sub.puddleTexIndex)];
                 // Shader-specific exact backports. Don't leak parameters the
                 // original shader doesn't read into its output.
                 if (shaderMode == ShaderMode::SolidColor) {
@@ -1940,6 +2132,17 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     call.emissive = glm::vec3(0.0f);
                     call.opacity = 1.0f;
                     call.bumpScale = 1.0f;
+                } else if (shaderMode == ShaderMode::WireFrame) {
+                    call.wireframe = true;
+                    call.baseColor = meshEditedVec(mesh, sub.params, {"vColor"}, glm::vec3(1.0f), local);
+                    call.specularColor = glm::vec3(0.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.opacity = 1.0f;
+                } else if (shaderMode == ShaderMode::ToyShopBase || shaderMode == ShaderMode::ToyShopPuddles
+                           || shaderMode == ShaderMode::ToyShopSidewalk) {
+                    call.baseColor = glm::vec3(1.0f);
+                    call.emissive = glm::vec3(0.0f);
+                    call.opacity = meshEditedFloat(mesh, sub.params, {"fGlowAmount"}, 0.0f, local);
                 } else if (shaderMode == ShaderMode::LampFlare || shaderMode == ShaderMode::LampFlareStreet) {
                     float def = shaderMode == ShaderMode::LampFlare ? 1.0f : 0.7f;
                     call.baseColor = meshEditedVec(mesh, sub.params, {"vColor"}, glm::vec3(def, def * 0.9f, def * 0.7f), local);
@@ -2059,6 +2262,10 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     }
                     dbgRows.push_back(std::move(row));
                 }
+                glm::vec3 drawCenter = model.center;
+                if (call.skinned && !call.palette.empty()) drawCenter = glm::vec3(call.palette[0] * glm::vec4(model.center, 1.0f));
+                else if (!call.skinned) drawCenter = glm::vec3(call.model * glm::vec4(model.center, 1.0f));
+                assignDrawLights(call, drawCenter, model.radius);
                 calls.push_back(call);
             }
         }

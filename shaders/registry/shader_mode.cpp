@@ -24,6 +24,10 @@ static_assert(int(ShaderMode::LampFlareStreet) == SUSHI_SHADER_LAMP_FLARE_STREET
 static_assert(int(ShaderMode::LampBulb) == SUSHI_SHADER_LAMP_BULB, "ShaderMode must match GLSL selector");
 static_assert(int(ShaderMode::LightCone) == SUSHI_SHADER_LIGHT_CONE, "ShaderMode must match GLSL selector");
 static_assert(int(ShaderMode::LightConeAngled) == SUSHI_SHADER_LIGHT_CONE_ANGLED, "ShaderMode must match GLSL selector");
+static_assert(int(ShaderMode::WireFrame) == SUSHI_SHADER_WIRE_FRAME, "ShaderMode must match GLSL selector");
+static_assert(int(ShaderMode::ToyShopBase) == SUSHI_SHADER_TOYSHOP_BASE, "ShaderMode must match GLSL selector");
+static_assert(int(ShaderMode::ToyShopPuddles) == SUSHI_SHADER_TOYSHOP_PUDDLES, "ShaderMode must match GLSL selector");
+static_assert(int(ShaderMode::ToyShopSidewalk) == SUSHI_SHADER_TOYSHOP_SIDEWALK, "ShaderMode must match GLSL selector");
 
 bool shaderUsesBumpXyScale(const std::string& shaderName) {
     // Original shaders containing `SiComputeNormalATI2Nxy`, verified across
@@ -80,6 +84,12 @@ ShaderMode shaderModeForName(const std::string& shaderName) {
     if (n == "omarimbaglow.ssh") return ShaderMode::UnlitAdd;
     if (n == "qlogo.ssh") return ShaderMode::UnlitTexture;
     if (n == "ostrings_am.ssh") return ShaderMode::Generic; // transparent handled by the name hints
+
+    // Toy Shop families. Exact mappings above take precedence.
+    if (n == "gwireframe.ssh") return ShaderMode::WireFrame;
+    if (n == "ostreetpuddlessk.ssh") return ShaderMode::ToyShopPuddles;
+    if (n == "osidewalkrefl.ssh") return ShaderMode::ToyShopSidewalk;
+    if (n.rfind("obase", 0) == 0 && n.find("lightmap") != std::string::npos) return ShaderMode::ToyShopBase;
     return ShaderMode::Generic;
 }
 

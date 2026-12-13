@@ -21,5 +21,9 @@ const char* sushi_shader_mode_defines(void) {
         "#define SUSHI_SHADER_LAMP_FLARE_STREET 15\n"
         "#define SUSHI_SHADER_LAMP_BULB 16\n"
         "#define SUSHI_SHADER_LIGHT_CONE 17\n"
-        "#define SUSHI_SHADER_LIGHT_CONE_ANGLED 18\n";
+        "#define SUSHI_SHADER_LIGHT_CONE_ANGLED 18\n"
+        "#define SUSHI_SHADER_WIRE_FRAME 19\n"
+        "#define SUSHI_SHADER_TOYSHOP_BASE 20\n"
+        "#define SUSHI_SHADER_TOYSHOP_PUDDLES 21\n"
+        "#define SUSHI_SHADER_TOYSHOP_SIDEWALK 22\n";
 }
