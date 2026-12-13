@@ -9,25 +9,18 @@
 #include <glm/gtc/matrix_inverse.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "common/shader_source.hpp"
 #include "cube.hpp"
-#include "shaders.hpp"
+#include "registry/shader_name.hpp"
+#include "registry/shader_registry.hpp"
 
 namespace sushi {
 
 namespace {
 
-std::string lower(std::string s) { for (char& c : s) c = char(std::tolower(uint8_t(c))); return s; }
-
-std::string baseName(const std::string& path) {
-    size_t slash = path.find_last_of("/\\");
-    return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
-std::string trim(std::string s) {
-    size_t a = s.find_first_not_of(" \t\"");
-    size_t z = s.find_last_not_of(" \t\"");
-    return a == std::string::npos ? "" : s.substr(a, z - a + 1);
-}
+using shaders::baseName;
+using shaders::lower;
+using shaders::trim;
 
 // `Start(Frame, 5)` or `End(3.5)` in seconds.
 float moment(const std::string& line, const std::string& what, float or_) {
@@ -270,54 +263,6 @@ SceneLightInfo lightAt(const Light& l) {
 
 }  // namespace
 
-
-bool shaderUsesBumpXyScale(const std::string& shaderName) {
-    // Original shaders containing `SiComputeNormalATI2Nxy`, verified across Double Cross + Toy Shop + Pipe Dream.
-    static const char* names[] = {
-        "gtexture.ssh", "oawningoverhangsk.ssh", "oawningtopsk.ssh", "obasebumplightmapnoshadowinglightsk.ssh", "obasebumplightmapsk.ssh",
-        "obasebumpspeccliplightmapsk.ssh", "obasebumpspeclightmapcube2lmsk.ssh", "obasebumpspeclightmapcubeaask.ssh", "obasebumpspeclightmapcubemasksk.ssh",
-        "obasebumpspeclightmapcubenosatsk.ssh", "obasebumpspeclightmapcubesk.ssh", "obasebumpspeclightmapdrpshdnoreflsk.ssh", "obasebumpspeclightmapdrpshdsk.ssh",
-        "obasebumpspeclightmapshadcubesk.ssh", "obasebumpspeclightmapshadowanimsk.ssh", "obasebumpspeclightmapshadrrcubesk.ssh", "obasebumpspeclightmapsk.ssh",
-        "ocarglassnowiperssk.ssh", "ocarglasswiperssk.ssh", "ocarheadtaillightsk.ssh", "ocarpaintsk.ssh", "ocarrimssk.ssh", "ocartiressk.ssh", "oconessk.ssh",
-        "odomemetalarchesskdof.ssh", "odomemetalframeskdof.ssh", "odrybasebumpspeclightmapcubesk.ssh", "ofirehydrantsk.ssh", "olampglassdroplets.ssh",
-        "opipesbasebumpspeclightmapcubesk.ssh", "opombumpglosslightmapcubeshadowreflsk.ssh", "opombumpglosslightmapcubeshadowsk.ssh", "opombumpglosslightmapcubesk.ssh",
-        "oroof.ssh", "oroofledgepuddles.ssh", "oroofpuddle.ssh", "oroofshadow.ssh", "orooftopplexiglass.ssh", "osidewalkcurb.ssh", "osidewalkrefl.ssh",
-        "ostarchromesk.ssh", "ostreetpuddlessk.ssh", "ostreetsk.ssh", "otrafficlight.ssh", "otrafficlightnoblink.ssh", "otrashbagsk.ssh", "otrashcansk.ssh",
-        "otreadtrail.ssh", "owindowenvmapbumpcolorspeclm.ssh", "owindowenvmapbumpcolorspeclmopaque.ssh", "owindowenvmapbumpcolorspecsk.ssh",
-        "pbbdropletsbumpspecenvmap.ssh", "sbaselightmapmetaldof.ssh"
-    };
-    std::string n=lower(baseName(shaderName)); for(const char* want:names)if(n==want)return true; return false;
-}
-
-ShaderMode shaderModeForName(const std::string& shaderName) {
-    std::string n = lower(baseName(shaderName));
-    if (n == "osolidcolorsk.ssh") return ShaderMode::SolidColor;
-    if (n == "obasefullbrightsk.ssh") return ShaderMode::FullBright;
-    if (n == "ogassignanimfullbrightsk.ssh") return ShaderMode::GasSignFullBright;
-    if (n == "oskydomedof.ssh") return ShaderMode::UnlitTexture;
-    if (n == "slightmapdof.ssh" || n == "olightmapskdof.ssh") return ShaderMode::LightmapOnly;
-    if (n == "slightrod.ssh") return ShaderMode::UnlitAdd;
-    if (n == "sbaselightmapdof.ssh" || n == "obaselightmapskdof.ssh") return ShaderMode::LightmapBase;
-    if (n == "sbaselightmapilluminatedof.ssh") return ShaderMode::LightmapIlluminate;
-    if (n == "sbaselightmapmetaldof.ssh") return ShaderMode::LightmapEnv;
-    if (n == "schandelierglass.ssh") return ShaderMode::EnvGlass;
-    if (n == "scolordof.ssh") return ShaderMode::ColorVertex;
-    if (n == "rfloor.ssh") return ShaderMode::FloorReflection;
-    if (n == "rtable.ssh") return ShaderMode::TableReflection;
-    if (n == "olamplightflaresk.ssh") return ShaderMode::LampFlare;
-    if (n == "ostreetlightflaresk.ssh") return ShaderMode::LampFlareStreet;
-    if (n == "olamplightbulbsk.ssh") return ShaderMode::LampBulb;
-    if (n == "olampglass.ssh" || n == "olampglassdroplets.ssh") return ShaderMode::EnvGlass;
-    if (n == "orooftopplexiglass.ssh" || n == "ocarglassnowiperssk.ssh" || n == "ocarglasswiperssk.ssh"
-        || n == "owindowenvmapbumpspeccolorssk.ssh" || n == "owindowenvmapbumpcolorspecsk.ssh"
-        || n == "owindowenvmapbumpcolorspeclm.ssh" || n == "owindowenvmapbumpcolorspeclmopaque.ssh"
-        || n == "owindowenvmapspecsk.ssh") return ShaderMode::EnvGlass;
-    if (n == "osignlightsk.ssh") return ShaderMode::FullBright;
-    if (n == "olightconesk.ssh") return ShaderMode::LightCone;
-    if (n == "olightconeangledsk.ssh" || n == "olightconerainsk.ssh" || n == "olightconerainfinsk.ssh" || n == "ocarlightconesk.ssh")
-        return ShaderMode::LightConeAngled;
-    return ShaderMode::Generic;
-}
 
 // ---------------- command scan ----------------
 
@@ -607,17 +552,17 @@ bool SushiEngine::init(int maxBones_) {
     if (maxBones > 100) maxBones = 100;
     if (maxBones < 1) maxBones = 1;
 
-    if (!sceneProgram_.build(shaders::sceneVertex(maxBones), shaders::kSceneFragment, "sushi-scene")) return false;
-    if (!particleProgram_.build(shaders::kParticleVertex, shaders::kParticleFragment, "sushi-particles")) return false;
-    if (!splashProgram_.build(shaders::kSplashParticleVertex, shaders::kSplashParticleFragment, "sushi-splash-particles")) return false;
-    if (!dropletsProgram_.build(shaders::kDropletParticleVertex, shaders::kDropletParticleFragment, "sushi-droplet-particles")) return false;
-    if (!shadowProgram_.build(shaders::shadowVertex(maxBones), shaders::kShadowFragment, "sushi-shadow")) return false;
-    if (!presentProgram_.build(shaders::kPresentVertex, shaders::kPresentFragment, "sushi-present")) return false;
-    if (!bloomBrightProgram_.build(shaders::kPresentVertex, shaders::kBloomBrightFragment, "sushi-bloom-bright")) return false;
-    if (!bloomBlurProgram_.build(shaders::kPresentVertex, shaders::kBloomBlurFragment, "sushi-bloom-blur")) return false;
-    if (!bloomCompositeProgram_.build(shaders::kPresentVertex, shaders::kBloomCompositeFragment, "sushi-bloom-composite")) return false;
-    if (!copyProgram_.build(shaders::kPresentVertex, shaders::kCopyFragment, "sushi-copy")) return false;
-    if (!overlayProgram_.build(shaders::kOverlayVertex, shaders::kOverlayFragment, "sushi-overlay")) return false;
+    if (!sceneProgram_.build(shaders::sceneVertex(maxBones), shaders::sceneFragment(), "sushi-scene")) return false;
+    if (!particleProgram_.build(shaders::particleVertex(), shaders::particleFragment(), "sushi-particles")) return false;
+    if (!splashProgram_.build(shaders::splashParticleVertex(), shaders::splashParticleFragment(), "sushi-splash-particles")) return false;
+    if (!dropletsProgram_.build(shaders::dropletParticleVertex(), shaders::dropletParticleFragment(), "sushi-droplet-particles")) return false;
+    if (!shadowProgram_.build(shaders::shadowVertex(maxBones), shaders::shadowFragment(), "sushi-shadow")) return false;
+    if (!presentProgram_.build(shaders::presentVertex(), shaders::presentFragment(), "sushi-present")) return false;
+    if (!bloomBrightProgram_.build(shaders::presentVertex(), shaders::bloomBrightFragment(), "sushi-bloom-bright")) return false;
+    if (!bloomBlurProgram_.build(shaders::presentVertex(), shaders::bloomBlurFragment(), "sushi-bloom-blur")) return false;
+    if (!bloomCompositeProgram_.build(shaders::presentVertex(), shaders::bloomCompositeFragment(), "sushi-bloom-composite")) return false;
+    if (!copyProgram_.build(shaders::presentVertex(), shaders::copyFragment(), "sushi-copy")) return false;
+    if (!overlayProgram_.build(shaders::overlayVertex(), shaders::overlayFragment(), "sushi-overlay")) return false;
 
     {  // blank white
         uint8_t white[4] = {255, 255, 255, 255};
@@ -1328,28 +1273,11 @@ bool SushiEngine::pickShadowLight(float time, glm::vec3& pos, glm::vec3& dir, fl
 SushiEngine::ShaderHints SushiEngine::dynamicShaderHints(Archive& arc, const std::string& shaderName) {
     ShaderHints h;
     if (!dynamicShaders || shaderName.empty()) return h;
-    std::string key = lower(shaderName);
+    const std::string key = lower(shaderName);
     auto it = shaderHints_.find(key);
     if (it != shaderHints_.end()) return it->second;
-    std::vector<uint8_t> data;
-    std::string path = shaderName;
-    if (!arc.read("Shaders/" + path, data)) {
-        // try as-is or basename variants
-        std::string base = path;
-        size_t s = base.find_last_of("/\\\\"); if (s != std::string::npos) base = base.substr(s+1);
-        if (!arc.read("Shaders/" + base, data)) {
-            shaderHints_[key] = h; return h;
-        }
-    }
-    h.loaded = true;
-    std::string text(data.begin(), data.end());
-    std::string lt = lower(text);
-    if (lt.find("trans true") != std::string::npos) h.trans = true;
-    if (lt.find("blend true") != std::string::npos) h.alphaBlend = true;
-    if (lt.find("dst(one)") != std::string::npos || lt.find("dest(one)") != std::string::npos) h.additive = true;
-    if (lt.find("write(false)") != std::string::npos && lt.find("z ") != std::string::npos) h.noZWrite = true;
+    h = shaders::readShaderHints(arc, shaderName);
     shaderHints_[key] = h;
-    std::fprintf(stderr, "[dynamic] shader %s: trans=%d blend=%d additive=%d noZWrite=%d\n", shaderName.c_str(), h.trans, h.alphaBlend, h.additive, h.noZWrite);
     return h;
 }
 
@@ -1777,15 +1705,21 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 if (shi < sceneFile_.shaders.size()) {
                     const ShaderRec& sh = sceneFile_.shaders[shi];
                     std::string shaderName = sh.raw.empty() ? "" : Reader::cstr(sh.raw.data(), sh.raw.size());
-                    call.shaderMode = shaderModeForName(shaderName);
-                    call.bumpXyScale = shaderUsesBumpXyScale(shaderName);
-                    call.fullBright = call.shaderMode == ShaderMode::FullBright || call.shaderMode == ShaderMode::GasSignFullBright;
+                    const shaders::ShaderClassification classification = shaders::classifyShader(shaderName);
+                    call.shaderMode = classification.mode;
+                    call.bumpXyScale = classification.bumpXyScale;
+                    call.fullBright = classification.fullBright;
                     if (dynamicShaders && dynamicArc_) {
                         ShaderHints h = dynamicShaderHints(*dynamicArc_, shaderName);
                         if (h.loaded) {
                             if (h.trans) call.transparent = true;
                             if (h.additive) { call.additiveBlend = true; call.transparent = true; }
                         }
+                    }
+                    {
+                        const shaders::ShaderNameFlags flags = shaders::shaderNameFlags(shaderName);
+                        if (flags.transparent) call.transparent = true;
+                        if (flags.additive) { call.transparent = true; call.additiveBlend = true; }
                     }
                 }
             }
@@ -1962,9 +1896,10 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.skinned = skinned;
                 call.transparent = transparent;
                 call.baseTexture = baseTex;
-                ShaderMode shaderMode = shaderModeForName(mesh.shader);
+                const shaders::ShaderClassification classification = shaders::classifyShader(mesh.shader);
+                ShaderMode shaderMode = classification.mode;
                 call.shaderMode = shaderMode;
-                bool fullBright = shaderMode == ShaderMode::FullBright || shaderMode == ShaderMode::GasSignFullBright;
+                bool fullBright = classification.fullBright;
                 call.fullBright = fullBright;
                 if (dynamicShaders && dynamicArc_) {
                     ShaderHints h = dynamicShaderHints(*dynamicArc_, mesh.shader);
@@ -1972,6 +1907,11 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                         if (h.trans) call.transparent = true;
                         if (h.additive) { call.additiveBlend = true; call.transparent = true; }
                     }
+                }
+                {
+                    const shaders::ShaderNameFlags flags = shaders::shaderNameFlags(mesh.shader);
+                    if (flags.transparent) call.transparent = true;
+                    if (flags.additive) { call.transparent = true; call.additiveBlend = true; }
                 }
                 call.baseColor = glm::vec3(1.0f);
                 call.specularColor = glm::vec3(1.0f);
@@ -1987,7 +1927,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.emissive += call.baseColor * meshEditedFloat(mesh, sub.params, {"fGlowStrength", "fGlowAmountEmissive", "fBrightness", "fDiffuseBrightness"}, 0.0f, local);   // conservative glow adds
                 call.opacity = meshEditedFloat(mesh, sub.params, {"fOpacity", "fAlpha", "fTransparency", "fAlphaScale"}, 1.0f, local);
                 call.bumpScale = meshEditedFloat(mesh, sub.params, {"fBumpScale", "vBumpScale", "bumpScale", "fNormalScale", "fNormalDepth", "fBumpDepth", "fBumpAmount", "fBumpStrength"}, 1.0f, local);
-                call.bumpXyScale = shaderUsesBumpXyScale(mesh.shader);
+                call.bumpXyScale = classification.bumpXyScale;
                 // lightmap + bump
                 if (sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()) call.lightmapTexture = model.textures[size_t(sub.lightTexIndex)];
                 if (sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()) call.bumpTexture = model.textures[size_t(sub.bumpTexIndex)];
@@ -2353,7 +2293,7 @@ void SushiEngine::renderLogoOverlay(GLuint texture, float logoAspect, int width,
     gl::pfnEnableVertexAttribArray(0);
     gl::pfnVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(8));
     gl::pfnEnableVertexAttribArray(1);
-    // Overlay shader in shaders.hpp uses a_pos/a_uv + a_color; a_color bound to 2 in Program::build.
+    // Overlay shader in shaders/common/fullscreen.cpp uses a_pos/a_uv + a_color; a_color bound to 2 in Program::build.
     gl::pfnVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(16));
     gl::pfnEnableVertexAttribArray(2);
     for (int i = 3; i < 10; ++i) gl::pfnDisableVertexAttribArray(i);

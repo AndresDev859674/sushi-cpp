@@ -60,6 +60,12 @@ DEMOS: dict[str, Demo] = {
         url="https://web.archive.org/web/20140612021859id_/http://www2.ati.com/misc/demos/ATI-Demo-SubsurfaceScattering-v1.4.exe",
         assets=["Sushi.ati", "Audio/SceneIntro.wav", "Audio/SceneLoop.wav"],
     ),
+    "bacteria": Demo(
+        name="bacteria",
+        installer="ATI-9700-Bacteria-SS-v1.1.exe",
+        url="https://web.archive.org/web/20061206121703*/http://www2.ati.com:80/misc/demos/ATI-9700-Bacteria-SS-v1.1.exe",
+        assets=["Sushi.ati"],
+    ),
 }
 
 

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "shaders.hpp"
+#include "common/shader_source.hpp"
 
 namespace sushi {
 
@@ -273,7 +273,7 @@ namespace sushi {
     LoadingScreen::~LoadingScreen() { shutdown(); }
     bool LoadingScreen::init() {
         if (ready_) return true;
-        if (!program_.build(shaders::kOverlayVertex, shaders::kOverlayFragment, "sushi-loading")) return false;
+        if (!program_.build(shaders::overlayVertex(), shaders::overlayFragment(), "sushi-loading")) return false;
         if (!gl::pfnGenBuffers) return false;
         std::vector<uint8_t> rgba = decodeAtlasRGBA();
         glGenTextures(1, &atlasTexture_);

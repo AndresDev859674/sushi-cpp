@@ -1,5 +1,5 @@
 <div align="center">
-<img width="476" height="225" alt="Untitled2" src="repo/logo.svg" />
+<img width="476" height="225" alt="Untitled2" src="repo/logos/logo.svg" />
 
   # sushi-cpp
 
@@ -430,7 +430,7 @@ runtime, modified, or required to build.**
 ## Source map
 
 `src/main.cpp` CLI/SDL/events · `src/renderer.*` SushiEngine · `src/gl.*`
-OpenGL2.1 · `src/shaders.hpp` embedded GLSL120 · `src/cube.*` floating cube ·
+OpenGL2.1 · `shaders/` modular GLSL120 · `src/cube.*` floating cube ·
 `src/audio.*` SDL2_mixer · `src/show.*` chapters/clock · `src/loader.hpp`
 loader umbrella · `src/{reader,archive,mesh,scene,anim,object,texture,...}.*`
 formats · `tests/test_loader.cpp` · `scripts/download-*.py`.

@@ -16,11 +16,17 @@
 #include "mesh.hpp"
 #include "object.hpp"
 #include "particles.hpp"
+#include "registry/shader_registry.hpp"
 #include "scene.hpp"
 #include "settings.hpp"
 #include "texture.hpp"
 
 namespace sushi {
+
+// Shader classification lives under shaders/registry/; keep the historical
+// unqualified names available for renderer and tests.
+using shaders::ShaderMode;
+using shaders::shaderModeForName;
 
 // One indexed triangle list inside a mesh, with per-draw palette + textures scanned
 // from Sushi command lists.
@@ -47,32 +53,6 @@ bool meshStreamToCanonical(const Mesh& m, size_t vbGlobal, std::vector<gl::Canon
 // Convert scene chunk stream+vertex buffer to canonical GPU vertices + chosen indices.
 bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
                                  std::vector<gl::CanonicalVertex>& verts, std::vector<uint32_t>& indicesOut);
-
-// Faithful per-shader backports. Generic keeps the simplified shared lighting;
-// other modes mirror original Sushi shader pixel output for specific shaders.
-enum class ShaderMode : int {
-    Generic = 0,
-    SolidColor = 1,          // Rhino/oSolidColorSk.ssh
-    FullBright = 2,          // ToyShop/oBaseFullBrightSk.ssh
-    GasSignFullBright = 3,   // ToyShop/oGasSignAnimFullBrightSk.ssh
-    UnlitTexture = 4,        // Rhino/oSkyDomeDOF.ssh
-    LightmapOnly = 5,        // sLightmapDOF / oLightmapSkDOF
-    UnlitAdd = 6,            // sLightRod
-    LightmapBase = 7,        // sBaseLightmapDOF / oBaseLightmapSkDOF
-    LightmapIlluminate = 8,  // sBaseLightmapIlluminateDOF
-    LightmapEnv = 9,         // sBaseLightmapMetalDOF reflection term
-    EnvGlass = 10,           // sChandelierGlass
-    ColorVertex = 11,        // sColorDOF
-    FloorReflection = 12,    // rFloor (cReflection projected)
-    TableReflection = 13,    // rTable (cReflection projected + glow)
-    LampFlare = 14,          // oLampLightFlareSk
-    LampFlareStreet = 15,    // oStreetLightFlareSk
-    LampBulb = 16,           // oLampLightBulbSk
-    LightCone = 17,          // oLightConeSk
-    LightConeAngled = 18,    // oLightConeAngledSk / rain variants
-};
-
-ShaderMode shaderModeForName(const std::string& shaderName);
 
 struct DrawCall {
     gl::Mesh* mesh = nullptr;
@@ -147,7 +127,7 @@ public:
     int debugDumpFrames = 0;   // when >0, emit a detailed per-draw snapshot and decrement
     bool dynamicShaders = false; // --dynamic: experimental runtime .ssh shader hints
 
-    struct ShaderHints { bool loaded=false; bool trans=false; bool additive=false; bool alphaBlend=false; bool noZWrite=false; };
+    using ShaderHints = shaders::ShaderHints;
     std::unordered_map<std::string, ShaderHints> shaderHints_;
     ShaderHints dynamicShaderHints(Archive& arc, const std::string& shaderName);
     Archive* dynamicArc_ = nullptr;
