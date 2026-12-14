@@ -1,13 +1,45 @@
 #include "shader_hints.hpp"
 
+#include <cctype>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <sstream>
 #include <vector>
 
 #include "shader_name.hpp"
 
 namespace sushi::shaders {
+
+namespace {
+
+std::string blend_factor_text(const std::string& line, const char* key) {
+    size_t p = line.find(key);
+    if (p == std::string::npos) return "";
+    p += std::strlen(key);
+    size_t e = line.find(')', p);
+    if (e == std::string::npos) return "";
+    std::string v = line.substr(p, e - p);
+    std::string out;
+    for (char c : v) if (!std::isspace((unsigned char)c)) out.push_back(c);
+    return out;
+}
+
+BlendFactor parse_blend_factor(const std::string& v) {
+    if (v == "zero") return BlendFactor::Zero;
+    if (v == "one") return BlendFactor::One;
+    if (v == "srcalpha") return BlendFactor::SrcAlpha;
+    if (v == "invsrcalpha") return BlendFactor::InvSrcAlpha;
+    if (v == "srccolor") return BlendFactor::SrcColor;
+    if (v == "invsrccolor") return BlendFactor::InvSrcColor;
+    if (v == "destcolor" || v == "dstcolor") return BlendFactor::DestColor;
+    if (v == "invdestcolor" || v == "invdstcolor") return BlendFactor::InvDestColor;
+    if (v == "destalpha" || v == "dstalpha") return BlendFactor::DestAlpha;
+    if (v == "invdestalpha" || v == "invdstalpha") return BlendFactor::InvDestAlpha;
+    return BlendFactor::Unknown;
+}
+
+}  // namespace
 
 ShaderHints readShaderHints(Archive& arc, const std::string& shaderName, bool verbose) {
     ShaderHints h;
@@ -50,20 +82,28 @@ ShaderHints readShaderHints(Archive& arc, const std::string& shaderName, bool ve
                     h.alphaRef = value;
                 }
             }
+        } else if (s.rfind("z", 0) == 0 && (s.size() == 1 || s[1] == ' ' || s[1] == '\t')) {
+            if (s.find("false") != std::string::npos) h.depthTest = false;
+            if (s.find("write(false)") != std::string::npos) h.noZWrite = true;
         } else if (s.rfind("fillmode", 0) == 0) {
             if (s.find("wireframe") != std::string::npos) h.wireframe = true;
         } else if (s.rfind("blend", 0) == 0) {
             if (s.find("true") != std::string::npos) {
                 h.blend = true;
-                if (s.find("src(srcalpha)") != std::string::npos &&
-                    (s.find("dest(invsrcalpha)") != std::string::npos || s.find("dst(invsrcalpha)") != std::string::npos))
+                std::string src = blend_factor_text(s, "src(");
+                std::string dst = blend_factor_text(s, "dest(");
+                if (dst.empty()) dst = blend_factor_text(s, "dst(");
+                if (!src.empty()) h.blendSrc = parse_blend_factor(src);
+                if (!dst.empty()) h.blendDst = parse_blend_factor(dst);
+                if (h.blendSrc == BlendFactor::SrcAlpha && h.blendDst == BlendFactor::InvSrcAlpha)
                     h.alphaBlend = true;
             }
         }
     }
     if (verbose)
-        std::fprintf(stderr, "[shader] %s: trans=%d blend=%d additive=%d alphaTest=%d ref=%.3f wireframe=%d\n",
-                     shaderName.c_str(), h.trans, h.blend, h.additive, h.alphaTest, h.alphaRef, h.wireframe);
+        std::fprintf(stderr, "[shader] %s: trans=%d blend=%d src=%d dst=%d additive=%d alphaTest=%d ref=%.3f wireframe=%d\n",
+                     shaderName.c_str(), h.trans, h.blend, int(h.blendSrc), int(h.blendDst), h.additive,
+                     h.alphaTest, h.alphaRef, h.wireframe);
     return h;
 }
 

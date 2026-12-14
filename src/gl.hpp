@@ -147,11 +147,12 @@ public:
     GLuint colorTexture() const { return colorTex_; }
     uint32_t width() const { return w_; }
     uint32_t height() const { return h_; }
-    bool valid() const { return fbo_ != 0; }
+    bool valid() const { return fbo_ != 0 && complete_; }
 
 private:
     GLuint fbo_ = 0, colorTex_ = 0, depthRbo_ = 0;
     uint32_t w_ = 0, h_ = 0;
+    bool complete_ = false;
 };
 
 // proc pointers

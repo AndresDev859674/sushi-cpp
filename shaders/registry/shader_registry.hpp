@@ -29,4 +29,8 @@ ShaderNameFlags shaderNameFlags(const std::string& shaderName);
 // original shader source at runtime.
 bool usesMaterialHints(ShaderMode mode);
 
+// Shaders that only contribute to reflection targets (for example the
+// bright-reflection blockers). They must not draw into the main color buffer.
+bool isReflectionOnlyShader(const std::string& shaderName);
+
 }  // namespace sushi::shaders

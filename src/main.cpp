@@ -351,6 +351,7 @@ int main(int argc, char** argv) {
     if (!engine.init(80)) { std::fprintf(stderr, "renderer init failed\n"); return 1; }
 
     int width = opt.width, height = opt.height;
+    engine.setScreenSize(width, height);
 
     // ---- cube test mode
     if (opt.cube) {
@@ -553,6 +554,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<sushi::gl::Texture> logoTex;
     float logoAspect = 1.0f;
     bool logosOn = true;
+    bool logoPinned = false;   // user toggled it: stop the intro auto-fade
     {
         sushi::Level logoLevel;
         std::string logoPath = (fs::path(dataDir) / "Logo2.tga").string();
@@ -606,7 +608,7 @@ int main(int argc, char** argv) {
                     cubeToggle = !cubeToggle;
                     if (cubeToggle && !cubeReady) { cube.init(); cubeReady = true; }
                 } else if (k == SDLK_m) { audio.setMuted(!audio.muted()); }
-                else if (k == SDLK_l) { logosOn = !logosOn; }
+                else if (k == SDLK_l) { logosOn = !logosOn; logoPinned = true; }
                 else if (k == SDLK_w) {
                     if (opt.debug) { engine.wireframe = !engine.wireframe; std::fprintf(stderr, "wireframe: %s\n", engine.wireframe ? "on" : "off"); }
                 } else if (k == SDLK_g) {
@@ -667,7 +669,17 @@ int main(int argc, char** argv) {
             engine.render(renderCam, time, width, height, extra);
         } else engine.render(renderCam, time, width, height);
 
-        if (logosOn && logoTex && logoTex->valid()) engine.renderLogoOverlay(logoTex->id(), logoAspect, width, height, 0.27f);
+        float logoAlpha = 1.0f;
+        bool showLogo = logosOn;
+        if (!logoPinned) {
+            // The ATI/chip logo belongs to the intro; fade it out instead of
+            // leaving a remnant over the main scene.
+            const float hold = 4.0f, fade = 2.0f;
+            if (time >= hold + fade) showLogo = false;
+            else if (time > hold) logoAlpha = 1.0f - (time - hold) / fade;
+        }
+        if (showLogo && logoAlpha > 0.0f && logoTex && logoTex->valid())
+            engine.renderLogoOverlay(logoTex->id(), logoAspect, width, height, 0.27f, logoAlpha);
 
         if (!opt.screenshot.empty() && !shotTaken) { screenshot(opt.screenshot, width, height); shotTaken = true; run = false; }
 

@@ -35,6 +35,7 @@ const std::string& presentFragment();
 const std::string& bloomBrightFragment();
 const std::string& bloomBlurFragment();
 const std::string& bloomCompositeFragment();
+const std::string& brightnessRescaleFragment();
 const std::string& copyFragment();
 const std::string& overlayVertex();
 const std::string& overlayFragment();

@@ -21,6 +21,21 @@ sdl2_mixer = dependency('SDL2_mixer')
 gl = dependency('gl')
 zlib = dependency('zlib')
 
+# Lua 5.1 runs the original Sushi `.sds` scripts (Lua 5.0 dialect with shims).
+lua_dep = dependency('lua5.1', required: false)
+if not lua_dep.found()
+  lua_dep = dependency('lua-5.1', required: false)
+endif
+if not lua_dep.found()
+  lua_dep = dependency('lua51', required: false)
+endif
+if not lua_dep.found()
+  lua_dep = dependency('lua', version: '>=5.1', required: false)
+endif
+if not lua_dep.found()
+  error('Lua 5.1 development files are required (pkg-config lua5.1)')
+endif
+
 # GLM (header-only)
 glm_dep = dependency('glm', required: false)
 if not glm_dep.found()
@@ -87,6 +102,13 @@ sushi_sources = files(
   'shaders/toyshop/o_base_lightmap.cpp',
   'shaders/toyshop/o_street_puddles.cpp',
   'shaders/toyshop/o_sidewalk_refl.cpp',
+  # `.sds` Lua runtime, native Sushi bindings and render graph.
+  'src/sds/sds_preprocess.c',
+  'src/sds/sds_lua.c',
+  'src/sds/sds_params.cpp',
+  'src/sds/sds_render_graph.cpp',
+  'src/sds/sds_bindings.cpp',
+  'src/sds/sds_runtime.cpp',
 )
 
 if get_option('loading_screen')
@@ -103,13 +125,13 @@ sushi_lib = static_library(
   'sushi',
   sushi_sources,
   include_directories: sushi_inc,
-  dependencies: [sdl2, sdl2_mixer, gl, zlib, glm_dep, math],
+  dependencies: [sdl2, sdl2_mixer, gl, zlib, glm_dep, math, lua_dep],
 )
 
 sushi_dep = declare_dependency(
   link_with: sushi_lib,
   include_directories: sushi_inc,
-  dependencies: [sdl2, sdl2_mixer, gl, zlib, glm_dep, math],
+  dependencies: [sdl2, sdl2_mixer, gl, zlib, glm_dep, math, lua_dep],
 )
 
 executable(

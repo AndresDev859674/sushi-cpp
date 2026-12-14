@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <glm/gtc/matrix_inverse.hpp>
@@ -13,10 +14,28 @@
 #include "cube.hpp"
 #include "registry/shader_name.hpp"
 #include "registry/shader_registry.hpp"
+#include "sds/sds_runtime.hpp"
 
 namespace sushi {
 
 namespace {
+
+GLenum blendFactorToGl(shaders::BlendFactor f) {
+    using shaders::BlendFactor;
+    switch (f) {
+        case BlendFactor::Zero: return GL_ZERO;
+        case BlendFactor::One: return GL_ONE;
+        case BlendFactor::SrcAlpha: return GL_SRC_ALPHA;
+        case BlendFactor::InvSrcAlpha: return GL_ONE_MINUS_SRC_ALPHA;
+        case BlendFactor::SrcColor: return GL_SRC_COLOR;
+        case BlendFactor::InvSrcColor: return GL_ONE_MINUS_SRC_COLOR;
+        case BlendFactor::DestColor: return GL_DST_COLOR;
+        case BlendFactor::InvDestColor: return GL_ONE_MINUS_DST_COLOR;
+        case BlendFactor::DestAlpha: return GL_DST_ALPHA;
+        case BlendFactor::InvDestAlpha: return GL_ONE_MINUS_DST_ALPHA;
+        default: return GL_ONE;
+    }
+}
 
 using shaders::baseName;
 using shaders::lower;
@@ -140,7 +159,8 @@ int findBaseSlot(const ShaderHeader& h) {
     }
     for (size_t slot = 0; slot < h.textures.size(); ++slot)
         if (lower(h.textures[slot].second).find("base") != std::string::npos) return int(slot);
-    if (!h.textures.empty()) return 0;
+    // Do not treat an arbitrary first slot as base: in several Double Cross
+    // materials that slot is a normal/gloss map, which produced a green tint.
     return -1;
 }
 
@@ -161,10 +181,12 @@ int findSlotNames(const ShaderHeader& h, const std::vector<const char*>& wantNam
 }
 
 int findLightmapSlot(const ShaderHeader& h) {
-    return findSlotNames(h, {"tLightMap", "tLightmap", "tSecondaryLightMap", "tLightMapAnim", "tOpacity", "tLight", "tBaseLit", "tRTLight1"});
+    // Color lightmaps only. tOpacity/tBlur/tAmb are ambient-occlusion or
+    // opacity maps and must not be added as RGB light.
+    return findSlotNames(h, {"tLightMap", "tLightmap", "tSecondaryLightMap", "tLightMapAnim", "tLight", "tBaseLit", "tRTLight1"});
 }
 int findBumpSlot(const ShaderHeader& h) {
-    return findSlotNames(h, {"tBump", "tBumpMap", "tNormal", "tNormalMap", "tNormalBump", "tDetailNormals", "tNoiseBump", "tPuddleNormals"});
+    return findSlotNames(h, {"tBump", "tBumpMap", "tNormal", "tNormalMap", "tNormalBump", "tDetailNormals", "tNoiseBump", "tPuddleNormals", "tSecondBump"});
 }
 
 int findCubeSlot(const ShaderHeader& h) {
@@ -310,6 +332,10 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
     if (saIdx >= m.streamArrays.size()) saIdx = 0;
     // map slot 0 picks which stream array; keep caller value.
     const StreamArray& sa = m.streamArrays[saIdx];
+    size_t mapIndex = 0;
+    for (size_t mi = 0; mi < m.streamMaps.size(); ++mi) {
+        for (uint32_t sid : m.streamMaps[mi]) if (sid == saIdx) { mapIndex = mi; break; }
+    }
     if (m.commands.empty()) return out;
     size_t cmdList = sa.commands < m.commands.size() ? sa.commands : 0;
     const auto& cmds = m.commands[cmdList];
@@ -339,6 +365,7 @@ std::vector<SubDraw> scanMeshDraws(const Mesh& m, size_t streamArrayIdx) {
                     d.vbSlot = vbSlot;
                     d.ibSlot = ibSlot;
                     d.vbGlobal = vbGlobal;
+                    d.mapIndex = mapIndex;
                     d.any = true;
                     if (baseSlot >= 0 && baseSlot < 64) d.baseTexIndex = texBound[baseSlot];
                     if (lightSlot >= 0 && lightSlot < 64) d.lightTexIndex = texBound[lightSlot];
@@ -518,6 +545,101 @@ bool meshStreamToCanonicalFrame(const Mesh& m, size_t vbGlobal, int frame, std::
     return meshStreamToCanonical(m, vbGlobal, verts, f);
 }
 
+namespace {
+
+// Maps a stream-array index to the shader stream whose layout it uses
+// (same rule as the original engine's stream_numbers).
+std::vector<size_t> streamNumberMap(const Mesh& m) {
+    std::vector<size_t> out;
+    const bool same = m.header.streams.size() == m.streamArrays.size();
+    size_t next = 0;
+    for (size_t k = 0; k < m.streamArrays.size(); ++k) {
+        if (same) { out.push_back(k); continue; }
+        const int frame = int(m.streamArrays[k].frame);
+        if (k > 0 && frame <= 0) ++next;
+        out.push_back(m.header.streams.empty() ? 0 : std::min(next, m.header.streams.size() - 1));
+    }
+    return out;
+}
+
+// Assemble one vertex from every stream in a stream map. Sushi meshes may
+// split position, normals, weights, indices and UVs across streams.
+bool meshStreamToCanonicalMap(const Mesh& m, size_t mapIndex, size_t vbSlot, int frame,
+                              std::vector<gl::CanonicalVertex>& verts) {
+    if (m.streamMaps.empty() || m.frames.empty()) return false;
+    if (mapIndex >= m.streamMaps.size()) mapIndex = 0;
+    size_t f = frame < 0 ? 0 : size_t(frame);
+    if (f >= m.frames.size()) f = 0;
+    const std::vector<size_t> streamNumbers = streamNumberMap(m);
+
+    struct Source { const VertexBuffer* vb; size_t headerStream; };
+    std::vector<Source> sources;
+    size_t count = 0;
+    for (uint32_t k : m.streamMaps[mapIndex]) {
+        if (k >= m.streamArrays.size()) continue;
+        if (vbSlot >= m.streamArrays[k].vertexBuffers.size()) continue;
+        const uint32_t vbIndex = m.streamArrays[k].vertexBuffers[vbSlot];
+        const VertexBuffer* vb = nullptr;
+        if (vbIndex < m.frames[f].size() && m.frames[f][vbIndex].count > 0) vb = &m.frames[f][vbIndex];
+        else if (vbIndex < m.frames[0].size() && m.frames[0][vbIndex].count > 0) vb = &m.frames[0][vbIndex];
+        if (!vb || vb->data.empty()) continue;
+        const size_t hs = k < streamNumbers.size() ? streamNumbers[k] : 0;
+        if (hs >= m.header.streams.size()) continue;
+        size_t expect = 0;
+        for (const Element& e : m.header.streams[hs].elements) expect += e.onDiskSize();
+        if (expect != vb->stride) continue;
+        if (count == 0 || vb->count < count) count = vb->count;
+        sources.push_back({vb, hs});
+    }
+    if (sources.empty() || count == 0) return false;
+
+    verts.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        gl::CanonicalVertex& o = verts[i];
+        std::memset(&o, 0, sizeof o);
+        o.w[0] = 1.0f;
+        o.color[0] = o.color[1] = o.color[2] = o.color[3] = 1.0f;
+        bool haveUv = false, haveUv1 = false;
+        for (const Source& src : sources) {
+            const uint8_t* v = src.vb->data.data() + i * src.vb->stride;
+            size_t off = 0;
+            for (const Element& e : m.header.streams[src.headerStream].elements) {
+                const uint8_t* p = v + off;
+                off += e.onDiskSize();
+                const auto sem = e.semantic();
+                if (sem.second != 0) continue;   // canonical attributes are index 0
+                const std::string& name = sem.first;
+                if (name == "position") readVec(p, e.kind, o.pos, 3);
+                else if (name == "normal") readVec(p, e.kind, o.normal, 3);
+                else if (name == "tangent") readVec(p, e.kind, o.tangent, 3);
+                else if (name == "binormal") readVec(p, e.kind, o.binormal, 3);
+                else if (name == "blendweight") readVec(p, e.kind, o.w, 4);
+                else if (name == "blendindices") {
+                    if (e.kind == 5 || e.kind == 4) { for (int n = 0; n < 4; ++n) o.idx[n] = float(p[n]); }
+                    else readVec(p, e.kind, o.idx, 4);
+                } else if (name == "color") {
+                    if (e.kind == 4) {
+                        o.color[0] = float(p[2]) / 255.0f; o.color[1] = float(p[1]) / 255.0f;
+                        o.color[2] = float(p[0]) / 255.0f; o.color[3] = float(p[3]) / 255.0f;
+                    } else if (e.kind == 5) {
+                        for (int n = 0; n < 4; ++n) o.color[n] = float(p[n]) / 255.0f;
+                    } else readVec(p, e.kind, o.color, 4);
+                } else if (name == "texcoord") {
+                    const std::string source = lower(e.source);
+                    const bool isLight = source.find("opacity") != std::string::npos || source.find("light") != std::string::npos;
+                    if (isLight && !haveUv1) { readVec(p, e.kind, o.uv1, 2); haveUv1 = true; }
+                    else if (!haveUv) { readVec(p, e.kind, o.uv, 2); haveUv = true; }
+                    else if (!haveUv1) { readVec(p, e.kind, o.uv1, 2); haveUv1 = true; }
+                }
+            }
+        }
+        if (!haveUv1) { o.uv1[0] = o.uv[0]; o.uv1[1] = o.uv[1]; }
+    }
+    return true;
+}
+
+}  // namespace
+
 bool sceneChunkStreamToCanonical(const Chunk& chunk, size_t streamIdx, size_t vbInStream, size_t ibSlot,
                                  std::vector<gl::CanonicalVertex>& verts, std::vector<uint32_t>& indicesOut) {
     if (streamIdx >= chunk.streams.size()) return false;
@@ -606,6 +728,7 @@ bool SushiEngine::init(int maxBones_) {
     if (!bloomBrightProgram_.build(shaders::presentVertex(), shaders::bloomBrightFragment(), "sushi-bloom-bright")) return false;
     if (!bloomBlurProgram_.build(shaders::presentVertex(), shaders::bloomBlurFragment(), "sushi-bloom-blur")) return false;
     if (!bloomCompositeProgram_.build(shaders::presentVertex(), shaders::bloomCompositeFragment(), "sushi-bloom-composite")) return false;
+    if (!brightnessProgram_.build(shaders::presentVertex(), shaders::brightnessRescaleFragment(), "sushi-brightness-rescale")) return false;
     if (!copyProgram_.build(shaders::presentVertex(), shaders::copyFragment(), "sushi-copy")) return false;
     if (!overlayProgram_.build(shaders::overlayVertex(), shaders::overlayFragment(), "sushi-overlay")) return false;
 
@@ -653,6 +776,7 @@ void SushiEngine::shutdown() {
     bloomBrightProgram_ = gl::Program();
     bloomBlurProgram_ = gl::Program();
     bloomCompositeProgram_ = gl::Program();
+    brightnessProgram_ = gl::Program();
     copyProgram_ = gl::Program();
     overlayProgram_ = gl::Program();
     sceneMeshCache_.clear();
@@ -911,7 +1035,9 @@ bool SushiEngine::loadScene(Archive& arc, const std::string& name, std::string& 
     sceneTexIds_.clear();
 
     rebuildSceneResources();
+    applyAllPassStates_ = arc.contains("Shaders/ToyShop/iHDR.shl");
     preloadMaterialHints(arc);
+    loadSdsScripts(arc);
     return true;
 }
 
@@ -1155,7 +1281,6 @@ bool SushiEngine::loadObjects(Archive& arc, const std::string& set, std::string&
             Object obj;
             try { obj = readObject(soData); }
             catch (const std::exception& e) { err = so + ": " + e.what(); return false; }
-
             auto model = std::make_unique<Model>();
             model->name = so;
             model->morph = ownMorph;
@@ -1213,7 +1338,7 @@ void SushiEngine::preloadMaterialHints(Archive& arc) {
     // collectCalls during rendering.
     auto load = [&](const std::string& name) {
         if (name.empty()) return;
-        if (!shaders::usesMaterialHints(shaders::classifyShader(name).mode)) return;
+        if (!applyAllPassStates_ && !shaders::usesMaterialHints(shaders::classifyShader(name).mode)) return;
         materialHints(arc, name);
     };
     for (const ShaderRec& sh : sceneFile_.shaders) {
@@ -1223,6 +1348,35 @@ void SushiEngine::preloadMaterialHints(Archive& arc) {
     for (const auto& model : models_)
         for (const Mesh& m : model->meshes)
             load(m.shader);
+}
+
+
+void SushiEngine::loadSdsScripts(Archive& arc) {
+    if (sdsRuntime_) return;
+    auto rt = std::make_unique<sds::Runtime>();
+    std::string err;
+    if (!rt->open(screenWidth_, screenHeight_, err)) {
+        std::fprintf(stderr, "[sds] %s\n", err.c_str());
+        return;
+    }
+    rt->setWorldTime(0.0);
+    if (arc.contains("Scripts/Normal.sds")) {
+        if (!rt->runScript(arc, "Scripts/Normal.sds", err)) {
+            std::fprintf(stderr, "[sds] %s\n", err.c_str());
+        }
+    } else {
+        // Demos without Normal.sds (Double Cross) still get their scripts
+        // parsed and executed so missing bindings are visible.
+        for (const std::string& name : arc.names()) {
+            if (name.size() < 4 || lower(name.substr(name.size() - 4)) != ".sds") continue;
+            std::string e;
+            if (!rt->runScript(arc, name, e)) std::fprintf(stderr, "[sds] %s\n", e.c_str());
+        }
+    }
+    std::fprintf(stderr, "[sds] targets=%zu commands=%zu params=%zu unknown=%zu\n",
+                 rt->graph().targets().size(), rt->graph().commands().size(),
+                 rt->params().values().size(), rt->unknownCalls().size());
+    sdsRuntime_ = std::move(rt);
 }
 
 void SushiEngine::assignDrawLights(DrawCall& call, const glm::vec3& center, float radius) const {
@@ -1294,6 +1448,7 @@ gl::Mesh* SushiEngine::objSubdrawMesh(size_t modelIdx, size_t meshIdx, const Sub
 
     size_t vbGlobal = size_t(sub.vbGlobal);
     size_t ibSlot = size_t(sub.ibSlot);
+    const size_t mapIndex = sub.mapIndex;
     if (!m.streamArrays.empty()) {
         size_t saIdx = 0;
         if (!m.streamMaps.empty() && !m.streamMaps[0].empty() && m.streamMaps[0][0] < m.streamArrays.size())
@@ -1307,12 +1462,18 @@ gl::Mesh* SushiEngine::objSubdrawMesh(size_t modelIdx, size_t meshIdx, const Sub
     }
 
     uint64_t key = (uint64_t(modelIdx & 0xfff) << 52) | (uint64_t(std::max(0, frame) & 0x3ff) << 42) |
-                   (uint64_t(meshIdx & 0x3ff) << 32) | (uint64_t(vbGlobal & 0xfff) << 20) | (uint64_t(ibSlot & 0xfff) << 8);
+                   (uint64_t(meshIdx & 0x3ff) << 32) | (uint64_t(vbGlobal & 0xfff) << 20) | (uint64_t(ibSlot & 0xfff) << 8) |
+                   (uint64_t(mapIndex & 0xf) << 4) | uint64_t(sub.vbSlot & 0xf);
     auto it = objMeshCache_.find(key);
     if (it != objMeshCache_.end()) { startOut = sub.start; countOut = sub.count; return it->second.get(); }
 
     std::vector<gl::CanonicalVertex> verts;
-    if (!meshStreamToCanonicalFrame(m, vbGlobal, frame, verts)) return nullptr;
+    const bool multiStream = mapIndex < m.streamMaps.size() && m.streamMaps[mapIndex].size() > 1;
+    if (multiStream) {
+        if (!meshStreamToCanonicalMap(m, mapIndex, size_t(sub.vbSlot), frame, verts)) return nullptr;
+    } else if (!meshStreamToCanonicalFrame(m, vbGlobal, frame, verts)) {
+        return nullptr;
+    }
     std::vector<uint32_t> indices;
     if (ibSlot < m.indexBuffers.size()) indices = m.indexBuffers[ibSlot].indices;
     else if (!m.indexBuffers.empty()) indices = m.indexBuffers[0].indices;
@@ -1415,13 +1576,25 @@ SushiEngine::ShaderHints SushiEngine::materialHints(Archive& arc, const std::str
 // ---------------- shadow render ----------------
 
 void SushiEngine::renderShadowPass(const std::vector<DrawCall>& shadowCalls, const glm::mat4& lightViewProj) {
-    if (!shadowFbo_ || !shadowFbo_->valid()) return;
+    if (!shadowFbo_ || !shadowFbo_->valid() || shadowSize_ <= 0) return;
     shadowFbo_->bind();
     int sz = shadowSize_;
-    glViewport(0, 0, sz, sz); { GLenum e=glGetError(); if(e) std::fprintf(stderr,"err after viewport %x\n",e); }
+    glViewport(0, 0, sz, sz);
+    GLenum e = glGetError();
+    if (e) {
+        if (!shadowErrorLogged_) { std::fprintf(stderr, "[shadow] GL error 0x%x after viewport; skipping shadow pass\n", e); shadowErrorLogged_ = true; }
+        shadowFbo_->unbind();
+        return;
+    }
     glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
     glClearDepth(1.0);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); { GLenum e=glGetError(); if(e) std::fprintf(stderr,"err after clear %x\n",e); }
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    e = glGetError();
+    if (e) {
+        if (!shadowErrorLogged_) { std::fprintf(stderr, "[shadow] GL error 0x%x after clear; skipping shadow pass\n", e); shadowErrorLogged_ = true; }
+        shadowFbo_->unbind();
+        return;
+    }
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_TRUE);
@@ -1469,6 +1642,27 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         prog.set1i("u_puddle", 7);
         prog.set2f("u_resolution", float(renderWidth_), float(renderHeight_));
         prog.set1f("u_time", renderTime_);
+
+        // Values mirrored from the `.sds` shaderParam table. Defaults are the
+        // shipped Toy Shop FogInclude/ShaderParams constants.
+        glm::vec4 fogColor(0.1849f, 0.1768f, 0.1508f, 0.0f);
+        glm::vec4 fogParams(0.0f, 26407.0332f, 19851.4063f, 0.1537f);
+        glm::vec4 toneA(4.0f, 0.0f, 1.3333333f, 0.3333333f);
+        glm::vec4 toneB(0.1666667f, 0.1666667f, 0.1111111f, 0.7777778f);
+        glm::vec4 toneDiff(0.3f, 0.7f, 1.0f, 14.0f);
+        if (sdsRuntime_) {
+            const sds::ScriptParams& p = sdsRuntime_->params();
+            fogColor = p.vec4("vFogColor", fogColor);
+            fogParams = p.vec4("vFogParams", fogParams);
+            toneA = p.vec4("LightMapToneMapLerpStepHelperA", toneA);
+            toneB = p.vec4("LightMapToneMapLerpStepHelperB", toneB);
+            toneDiff = p.vec4("LightMapToneMapOutputLevelDifferences", toneDiff);
+        }
+        prog.set3f("u_fog_color", glm::vec3(fogColor));
+        prog.set4f("u_fog_params", fogParams.x, fogParams.y, fogParams.z, fogParams.w);
+        prog.set4f("u_lightmap_tone_helper_a", toneA.x, toneA.y, toneA.z, toneA.w);
+        prog.set4f("u_lightmap_tone_helper_b", toneB.x, toneB.y, toneB.z, toneB.w);
+        prog.set4f("u_lightmap_tone_output_diff", toneDiff.x, toneDiff.y, toneDiff.z, toneDiff.w);
         prog.set3f("u_emissive", glm::vec3(0.0f));
         prog.set1f("u_opacity", 1.0f);
         prog.set1i("u_shader_mode", 0);
@@ -1476,10 +1670,14 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
 
     for (const DrawCall& call : calls) {
         if (!call.mesh || call.count == 0) continue;
+        if (!shadowPass && call.reflectionOnly) continue;
         if (call.transparent != transparentPass && !shadowPass) continue;
 
-        if (!shadowPass && transparentPass)
-            glBlendFunc(GL_SRC_ALPHA, call.additiveBlend ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+        if (!shadowPass && transparentPass) {
+            if (call.blendEnabled) glBlendFunc(call.blendSrc, call.blendDst);
+            else if (call.additiveBlend) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
 
         if (shadowPass) prog.setMat4("u_shadow_mvp", viewProj * call.model);
         else {
@@ -1566,7 +1764,10 @@ void SushiEngine::renderCalls(const std::vector<DrawCall>& calls, bool shadowPas
         }
         if (call.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
         if (call.noZWrite) glDepthMask(GL_FALSE);
+        const bool disableDepth = !shadowPass && !call.depthTest;
+        if (disableDepth) glDisable(GL_DEPTH_TEST);
         call.mesh->draw(call.start, call.count);
+        if (disableDepth) glEnable(GL_DEPTH_TEST);
         if (call.noZWrite) glDepthMask(GL_TRUE);
         if (call.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         
@@ -1869,6 +2070,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                     call.shaderMode = classification.mode;
                     call.bumpXyScale = classification.bumpXyScale;
                     call.fullBright = classification.fullBright;
+                    call.reflectionOnly = shaders::isReflectionOnlyShader(shaderName);
                     if (dynamicShaders && dynamicArc_) {
                         ShaderHints h = dynamicShaderHints(*dynamicArc_, shaderName);
                         if (h.loaded) {
@@ -1876,14 +2078,20 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                             if (h.additive) { call.additiveBlend = true; call.transparent = true; }
                         }
                     }
-                    if (dynamicArc_ && shaders::usesMaterialHints(call.shaderMode)) {
+                    if (dynamicArc_ && (applyAllPassStates_ || shaders::usesMaterialHints(call.shaderMode))) {
                         ShaderHints mh = materialHints(*dynamicArc_, shaderName);
                         if (mh.loaded) {
                             if (mh.alphaTest) { call.alphaTest = true; call.alphaRef = mh.alphaRef; }
                             if (mh.wireframe) call.wireframe = true;
-                            if (mh.blend) call.transparent = true;
+                            if (mh.blend) {
+                                call.transparent = true;
+                                call.blendEnabled = true;
+                                call.blendSrc = blendFactorToGl(mh.blendSrc);
+                                call.blendDst = blendFactorToGl(mh.blendDst);
+                            }
                             if (mh.additive) { call.additiveBlend = true; call.transparent = true; }
                             if (mh.noZWrite) call.noZWrite = true;
+                            if (!mh.depthTest) call.depthTest = false;
                         }
                     }
                     {
@@ -1930,6 +2138,8 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.specularColor = glm::vec3(0.0f); call.emissive = glm::vec3(0.0f); call.opacity = 1.0f;
                 if (call.shaderMode == ShaderMode::UnlitAdd) { call.baseColor = paramVec(d.params, "cBase", glm::vec3(0.3f), time); call.additiveBlend = true; call.transparent = true; }
                 else call.baseColor = glm::vec3(1.0f);
+                // Sky domes declare their only texture as tLightmap but sample it as the base color.
+                if (call.shaderMode == ShaderMode::UnlitTexture && call.baseTexture == 0) call.baseTexture = call.lightmapTexture;
             }
             call.start = it.start;
             call.count = it.count;
@@ -2050,14 +2260,14 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 // base texture
                 GLuint baseTex = 0;
                 if (sub.baseTexIndex >= 0 && size_t(sub.baseTexIndex) < model.textures.size()) baseTex = model.textures[size_t(sub.baseTexIndex)];
-                // find by shader slot name if op2 absent
-                if (baseTex == 0 && !model.textures.empty()) {
-                    int baseSlot = findBaseSlot(mesh.header);
-                    // no op2 mapping scanned; try shader-name source hint in header
-                    if (baseSlot >= 0 && size_t(baseSlot) < mesh.header.textures.size()) {
-                        // nothing else known; leave 0 (renderer uses blank) 
-                    }
-                }
+                // If op2 did not map a slot, fall back only when the object's
+                // texture list lines up 1:1 with the shader's declared slots.
+                const bool slotAligned = model.textures.size() == mesh.header.textures.size();
+                auto slotTexture = [&](int slot) -> GLuint {
+                    if (!slotAligned || slot < 0 || size_t(slot) >= model.textures.size()) return 0;
+                    return model.textures[size_t(slot)];
+                };
+                if (baseTex == 0) baseTex = slotTexture(findBaseSlot(mesh.header));
 
                 DrawCall call;
                 call.mesh = gmesh;
@@ -2079,6 +2289,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 const shaders::ShaderClassification classification = shaders::classifyShader(mesh.shader);
                 ShaderMode shaderMode = classification.mode;
                 call.shaderMode = shaderMode;
+                call.reflectionOnly = shaders::isReflectionOnlyShader(mesh.shader);
                 bool fullBright = classification.fullBright;
                 call.fullBright = fullBright;
                 if (dynamicShaders && dynamicArc_) {
@@ -2088,14 +2299,20 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                         if (h.additive) { call.additiveBlend = true; call.transparent = true; }
                     }
                 }
-                if (dynamicArc_ && shaders::usesMaterialHints(shaderMode)) {
+                if (dynamicArc_ && (applyAllPassStates_ || shaders::usesMaterialHints(shaderMode))) {
                     ShaderHints mh = materialHints(*dynamicArc_, mesh.shader);
                     if (mh.loaded) {
                         if (mh.alphaTest) { call.alphaTest = true; call.alphaRef = mh.alphaRef; }
                         if (mh.wireframe) call.wireframe = true;
-                        if (mh.blend) call.transparent = true;
+                        if (mh.blend) {
+                            call.transparent = true;
+                            call.blendEnabled = true;
+                            call.blendSrc = blendFactorToGl(mh.blendSrc);
+                            call.blendDst = blendFactorToGl(mh.blendDst);
+                        }
                         if (mh.additive) { call.additiveBlend = true; call.transparent = true; }
                         if (mh.noZWrite) call.noZWrite = true;
+                        if (!mh.depthTest) call.depthTest = false;
                     }
                 }
                 {
@@ -2119,11 +2336,16 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                 call.bumpScale = meshEditedFloat(mesh, sub.params, {"fBumpScale", "vBumpScale", "bumpScale", "fNormalScale", "fNormalDepth", "fBumpDepth", "fBumpAmount", "fBumpStrength"}, 1.0f, local);
                 call.bumpXyScale = classification.bumpXyScale;
                 // lightmap + bump
-                if (sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()) call.lightmapTexture = model.textures[size_t(sub.lightTexIndex)];
-                if (sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()) call.bumpTexture = model.textures[size_t(sub.bumpTexIndex)];
-                if (sub.cubeTexIndex >= 0 && size_t(sub.cubeTexIndex) < model.textures.size()) call.cubeTexture = model.textures[size_t(sub.cubeTexIndex)];
-                if (sub.glossTexIndex >= 0 && size_t(sub.glossTexIndex) < model.textures.size()) call.glossTexture = model.textures[size_t(sub.glossTexIndex)];
-                if (sub.puddleTexIndex >= 0 && size_t(sub.puddleTexIndex) < model.textures.size()) call.puddleTexture = model.textures[size_t(sub.puddleTexIndex)];
+                call.lightmapTexture = sub.lightTexIndex >= 0 && size_t(sub.lightTexIndex) < model.textures.size()
+                    ? model.textures[size_t(sub.lightTexIndex)] : slotTexture(findLightmapSlot(mesh.header));
+                call.bumpTexture = sub.bumpTexIndex >= 0 && size_t(sub.bumpTexIndex) < model.textures.size()
+                    ? model.textures[size_t(sub.bumpTexIndex)] : slotTexture(findBumpSlot(mesh.header));
+                call.cubeTexture = sub.cubeTexIndex >= 0 && size_t(sub.cubeTexIndex) < model.textures.size()
+                    ? model.textures[size_t(sub.cubeTexIndex)] : slotTexture(findCubeSlot(mesh.header));
+                call.glossTexture = sub.glossTexIndex >= 0 && size_t(sub.glossTexIndex) < model.textures.size()
+                    ? model.textures[size_t(sub.glossTexIndex)] : slotTexture(findSlotNames(mesh.header, {"tSpec", "tSpecular", "tGloss"}));
+                call.puddleTexture = sub.puddleTexIndex >= 0 && size_t(sub.puddleTexIndex) < model.textures.size()
+                    ? model.textures[size_t(sub.puddleTexIndex)] : slotTexture(findSlotNames(mesh.header, {"tPuddleMap", "tPuddleMask"}));
                 // Shader-specific exact backports. Don't leak parameters the
                 // original shader doesn't read into its output.
                 if (shaderMode == ShaderMode::SolidColor) {
@@ -2192,6 +2414,8 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
                         call.additiveBlend = true;
                         call.transparent = true;
                     }
+                    // Sky domes declare their only texture as tLightmap but sample it as the base color.
+                    if (shaderMode == ShaderMode::UnlitTexture && call.baseTexture == 0) call.baseTexture = call.lightmapTexture;
                 }
                 call.start = startOut;
                 call.count = countOut;
@@ -2291,6 +2515,20 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     // sort transparent last
     std::stable_sort(calls.begin(), calls.end(), [](const DrawCall& a, const DrawCall& b) { return !a.transparent && b.transparent; });
 
+    // Drive the script once per frame: it updates shaderParam and builds the
+    // pass/FBO command list for this frame.
+    if (sdsRuntime_) {
+        sdsRuntime_->beginFrame();
+        sdsRuntime_->setWorldTime(time);
+        sdsRuntime_->setViewMatrix(camera.view());
+        sdsRuntime_->setCameraPosition(camera.position);
+        if (sdsRuntime_->hasFunction("DrawNormal")) {
+            std::string scriptErr;
+            if (!sdsRuntime_->call("DrawNormal", {"false", "false", "false", "false"}, scriptErr))
+                std::fprintf(stderr, "[sds] %s\n", scriptErr.c_str());
+        }
+    }
+
     // lighting
     glm::vec3 lDir, lColor, lAmbient;
     sceneLighting(time, lDir, lColor, lAmbient);
@@ -2343,7 +2581,7 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
         // shadow calls: only opaque casters
         std::vector<DrawCall> shadowCalls;
         for (const DrawCall& c : calls)
-            if (c.castsShadow && !c.transparent) shadowCalls.push_back(c);
+            if (c.castsShadow && !c.transparent && !c.reflectionOnly) shadowCalls.push_back(c);
         renderShadowPass(shadowCalls, lightViewProj);
     }
 
@@ -2431,15 +2669,58 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     if (useFbo) {
         targetColorTex = sceneFbo_->colorTexture();
         sceneFbo_->unbind();
+
+        const bool useGlowParams = applyAllPassStates_ && sdsRuntime_ != nullptr;
+        glm::vec4 extractTone(0.0f, 4.0f, 1.0f, 0.5f);
+        glm::vec4 sceneTone(0.0f, 1.0f, 4.0f, 0.0f);
+        glm::vec4 glowTone(0.0f, 1.0f, 6.0f, 0.0f);
+        float extractPower = 0.98f, glowScale = 0.7f, glowJuice = 0.28f, glowAlpha = 1.0f;
+        if (useGlowParams) {
+            const sds::ScriptParams& sp = sdsRuntime_->params();
+            extractTone = sp.vec4("GlowExtractToneMap", extractTone);
+            sceneTone = sp.vec4("NoGlowToneMap", sceneTone);
+            glowTone = sp.vec4("GlowAddToneMap", glowTone);
+            extractPower = sp.number("AllGlowExtractPower", extractPower);
+            glowScale = sp.number("AllGlowScale", glowScale);
+            glowJuice = sp.number("AllGlowJuice", glowJuice);
+            glowAlpha = sp.number("AllGlowAlpha", glowAlpha);
+        }
+
+        // Without script glow parameters keep the standalone brightness pass.
+        if (sdsRuntime_ && postFbo_ && postFbo_->valid() && !useGlowParams) {
+            const glm::vec4 tone = sdsRuntime_->params().vec4("NoGlowToneMap", glm::vec4(0.0f, 1.0f, 1.0f, 0.0f));
+            if (tone.z != 1.0f || tone.x != 0.0f || tone.y != 1.0f || tone.w != 0.0f) {
+                postFbo_->bind();
+                glViewport(0, 0, int(postFbo_->width()), int(postFbo_->height()));
+                glDisable(GL_DEPTH_TEST);
+                glDisable(GL_BLEND);
+                brightnessProgram_.use();
+                brightnessProgram_.set4f("u_tone_map", tone.x, tone.y, tone.z, tone.w);
+                brightnessProgram_.set1f("u_glow_alpha", 1.0f);
+                renderFullscreen(targetColorTex, brightnessProgram_, "u_image");
+                postFbo_->unbind();
+                targetColorTex = postFbo_->colorTexture();
+            }
+        }
+
         bool glow = bloomFboA_ && bloomFboA_->valid() && bloomFboB_ && bloomFboB_->valid();
         if (glow) {
             int bw = int(bloomFboA_->width()), bh = int(bloomFboA_->height());
-            // bright pass
+            // Bright/glow extraction from the pre-rescale scene, matching the
+            // original order (ScaleBrightness happens at composite time).
             bloomFboA_->bind();
             glViewport(0, 0, bw, bh);
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_BLEND);
             glDisable(GL_CULL_FACE);
+            bloomBrightProgram_.use();
+            bloomBrightProgram_.set1i("u_use_glow_params", useGlowParams ? 1 : 0);
+            bloomBrightProgram_.set4f("u_extract_tone", extractTone.x, extractTone.y, extractTone.z, extractTone.w);
+            bloomBrightProgram_.set1f("u_extract_power", extractPower);
+            bloomBrightProgram_.set1f("u_glow_alpha", glowAlpha);
+            // Knee derived from the script exposure: 0.5 and 1.5 scene units.
+            bloomBrightProgram_.set1f("u_bloom_knee", 0.5f / std::max(sceneTone.z, 1.0f));
+            bloomBrightProgram_.set1f("u_bloom_white", 1.5f / std::max(sceneTone.z, 1.0f));
             renderFullscreen(targetColorTex, bloomBrightProgram_, "u_image");
             // horizontal blur
             bloomFboB_->bind();
@@ -2464,6 +2745,11 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
         if (glow) {
             bloomCompositeProgram_.use();
             bloomCompositeProgram_.set1f("u_strength", 1.5f);
+            bloomCompositeProgram_.set1i("u_use_glow_params", useGlowParams ? 1 : 0);
+            bloomCompositeProgram_.set4f("u_scene_tone", sceneTone.x, sceneTone.y, sceneTone.z, sceneTone.w);
+            bloomCompositeProgram_.set4f("u_glow_tone", glowTone.x, glowTone.y, glowTone.z, glowTone.w);
+            bloomCompositeProgram_.set1f("u_glow_scale", glowScale);
+            bloomCompositeProgram_.set1f("u_glow_juice", glowJuice);
             renderFullscreen(targetColorTex, bloomCompositeProgram_, "u_scene", bloomFboA_->colorTexture(), "u_bloom");
         } else {
             renderFullscreen(targetColorTex, presentProgram_, "u_image");
@@ -2471,8 +2757,8 @@ void SushiEngine::render(const Camera& camera, float time, int width, int height
     }
 }
 
-void SushiEngine::renderLogoOverlay(GLuint texture, float logoAspect, int width, int height, float widthFrac) {
-    if (!texture || width <= 0 || height <= 0) return;
+void SushiEngine::renderLogoOverlay(GLuint texture, float logoAspect, int width, int height, float widthFrac, float alpha) {
+    if (!texture || width <= 0 || height <= 0 || alpha <= 0.0f) return;
     float aspect = float(width) / float(height);
     if (logoAspect <= 0.0f) logoAspect = 1.0f;
     float x1 = 0.94f;
@@ -2480,7 +2766,7 @@ void SushiEngine::renderLogoOverlay(GLuint texture, float logoAspect, int width,
     float y0 = -0.94f;
     float y1 = y0 + (x1 - x0) * aspect / logoAspect;
     // clip-space quad + uv + color
-    float r=1,g=1,b=1,a=1;
+    float r=1,g=1,b=1,a=alpha;
     float verts[6 * 8] = {
         x0,y0, 0,0, r,g,b,a,   x1,y0, 1,0, r,g,b,a,   x1,y1, 1,1, r,g,b,a,
         x0,y0, 0,0, r,g,b,a,   x1,y1, 1,1, r,g,b,a,   x0,y1, 0,1, r,g,b,a,

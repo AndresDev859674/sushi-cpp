@@ -518,7 +518,8 @@ bool Fbo::create(uint32_t w, uint32_t h) {
     pfnFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthRbo_);
     GLenum status = pfnCheckFramebufferStatus(GL_FRAMEBUFFER);
     pfnBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
+    complete_ = status == GL_FRAMEBUFFER_COMPLETE;
+    if (!complete_) {
         std::fprintf(stderr, "FBO incomplete: 0x%x\n", status);
         return false;
     }

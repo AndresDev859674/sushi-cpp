@@ -64,6 +64,12 @@ uniform vec4  u_obj_light_dir[3];         // xyz direction, w = extra
 uniform vec4  u_obj_light_components[3];  // diffuse mask, specular mask, cosOuter, cosInner
 uniform vec3  u_obj_light_diffuse[3];
 uniform vec3  u_obj_light_specular[3];
+
+uniform vec3  u_fog_color;
+uniform vec4  u_fog_params;
+uniform vec4  u_lightmap_tone_helper_a;
+uniform vec4  u_lightmap_tone_helper_b;
+uniform vec4  u_lightmap_tone_output_diff;
 )GLSL";
 
 const char* kSceneFragmentVaryings = R"GLSL(
@@ -168,8 +174,12 @@ void main() {
         float spec = pow(max(dot(n, h), 0.0), max(u_shininess, 1.0));
         accumSpecular += u_obj_light_specular[li] * 2.0 * spec * spot * u_obj_light_components[li].y;
     }
-    vec3 base = u_base_color * v_color.rgb;
-    float alpha = u_opacity * v_color.a;
+    // Most Sushi materials do not use vertex color; a zeroed COLOR stream must
+    // not black out the whole surface.
+    vec3 vTint = (abs(v_color.r) + abs(v_color.g) + abs(v_color.b) > 0.003) ? v_color.rgb : vec3(1.0);
+    float vAlpha = v_color.a > 0.003 ? v_color.a : 1.0;
+    vec3 base = u_base_color * vTint;
+    float alpha = u_opacity * vAlpha;
     if (u_texture_set == 1) {
         // Sushi/D3D textures start at top-left; OpenGL samples from bottom-left:
         // flip V.

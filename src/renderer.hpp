@@ -23,6 +23,8 @@
 
 namespace sushi {
 
+namespace sds { class Runtime; }
+
 // Shader classification lives under shaders/registry/; keep the historical
 // unqualified names available for renderer and tests.
 using shaders::ShaderMode;
@@ -44,6 +46,7 @@ struct SubDraw {
     int vbSlot = 0;        // which per-stream-array set (op4 a)
     int ibSlot = 0;        // which index buffer
     int vbGlobal = 0;      // which vertex buffer for stream 0
+    size_t mapIndex = 0;   // stream map used by this subdraw
     bool any = false;
 };
 
@@ -85,6 +88,10 @@ struct DrawCall {
     bool alphaTest = false;    // original pass AlphaTest TRUE
     float alphaRef = 0.0f;     // alpha-test reference value
     bool noZWrite = false;     // original pass Z Write(FALSE)
+    bool depthTest = true;     // original pass Z FALSE disables depth testing
+    bool blendEnabled = false;
+    GLenum blendSrc = GL_SRC_ALPHA;
+    GLenum blendDst = GL_ONE_MINUS_SRC_ALPHA;
     ShaderMode shaderMode = ShaderMode::Generic;   // exact shader backport when known
     glm::vec3 baseColor{1.0f};
     glm::vec3 specularColor{1.0f};
@@ -97,6 +104,7 @@ struct DrawCall {
     glm::vec3 reflectionTint{0.4f};
     float opacity = 1.0f;
     bool castsShadow = true;
+    bool reflectionOnly = false; // contributes only to reflection targets
     bool additiveBlend = false;   // original Src(SrcAlpha) Dest(One)
     int lightCount = 0;          // object-ambient lights affecting this draw
     DrawLight lights[3];
@@ -119,7 +127,7 @@ public:
                 const std::vector<DrawCall>& extraCalls = {});
 
     // 2D logo overlay (bottom-right; `Logo2.tga` / chip logo style), alpha-blended.
-    void renderLogoOverlay(GLuint texture, float logoAspect, int width, int height, float widthFrac = 0.27f);
+    void renderLogoOverlay(GLuint texture, float logoAspect, int width, int height, float widthFrac = 0.27f, float alpha = 1.0f);
 
     // Standalone floating cube convenience (cube test helper uses render() with extra calls).
     void renderCube(const Camera& camera, float time, int width, int height, const glm::mat4& model, GLuint texture);
@@ -130,6 +138,7 @@ public:
     bool shadows = true;
     bool postProcess = true;
     int maxBones = 80;
+    void setScreenSize(int w, int h) { screenWidth_ = w; screenHeight_ = h; }
 
     size_t sceneDraws() const { return scene_.draws.size(); }
     size_t sceneItems() const { return sceneItems_.size(); }
@@ -247,6 +256,7 @@ private:
     gl::Program bloomBrightProgram_;
     gl::Program bloomBlurProgram_;
     gl::Program bloomCompositeProgram_;
+    gl::Program brightnessProgram_;
     gl::Program copyProgram_;
     gl::Program overlayProgram_;
 
@@ -259,6 +269,7 @@ private:
     std::unique_ptr<gl::Fbo> postFbo_;
     int fboW_ = 0, fboH_ = 0;
     int shadowSize_ = 2048;
+    bool shadowErrorLogged_ = false;
 
     GLuint quadVbo_ = 0;
 
@@ -287,6 +298,12 @@ private:
     void sceneLighting(float time, glm::vec3& lightDirOut, glm::vec3& lightColorOut, glm::vec3& ambientOut);
     void preloadMaterialHints(Archive& arc);
     void assignDrawLights(DrawCall& call, const glm::vec3& center, float radius) const;
+    void loadSdsScripts(Archive& arc);
+
+    std::unique_ptr<sds::Runtime> sdsRuntime_;
+    int screenWidth_ = 1024;
+    int screenHeight_ = 768;
+    bool applyAllPassStates_ = false;   // Toy Shop: honor every pass state from the real .ssh files
 };
 
 }  // namespace sushi

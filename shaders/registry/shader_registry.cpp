@@ -36,4 +36,11 @@ bool usesMaterialHints(ShaderMode mode) {
     }
 }
 
+bool isReflectionOnlyShader(const std::string& shaderName) {
+    const std::string n = lower(baseName(shaderName));
+    // oBrightReflectBlockerSk.ssh writes zero color; its only purpose is to
+    // occlude the reflection render target.
+    return n.find("blocker") != std::string::npos;
+}
+
 }  // namespace sushi::shaders
